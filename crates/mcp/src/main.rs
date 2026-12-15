@@ -205,14 +205,14 @@ async fn handle_request(ctx: Option<&SearchContext>, req: &serde_json::Value) ->
                         },
                         {
                             "name": "search_structural",
-                            "description": format!("Find name-based related-symbol candidates, not compiler-verified bindings. For Git checkouts, call resolution prefers matches in the caller file, keeping ties; otherwise it keeps checkout-wide matches. Verify paths and source. {walk_suffix}"),
+                            "description": format!("Use definition for an exact symbol name or find name-based related-symbol candidates, not compiler-verified bindings. For Git checkouts, call resolution prefers matches in the caller file, keeping ties; otherwise it keeps checkout-wide matches. Verify paths and source. {walk_suffix}"),
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
                                     "symbol": {"type": "string"},
                                     "relation": {
                                         "type": "string",
-                                        "enum": ["callers","callees","imports","defines","inheritors","inherits"]
+                                        "enum": ["definition","callers","callees","imports","imported_by","defines","inheritors","inherits"]
                                     },
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout/worktree or indexed directory. Optional if 'cwd' is provided."},
                                     "cwd": {"type": "string", "description": cwd_desc},

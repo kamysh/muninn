@@ -48,12 +48,14 @@
         # C/C++ dependency is `tokenizers → esaxx-rs` (libstdc++), which only
         # matters for the x86_64-linux static link (see muninn-static below).
         commonAttrs = {
-          version = "1.4.1";
+          version = "2.0.0";
           src = ./.;
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
               "kryzhen-2.0.3" = "sha256-ayDNOe77ReHptdOCxZ1CiKtJ/+BW7aSbdDf59PncOdM=";
+              "tree-sitter-agda-1.3.3" = "sha256-LUHEQVbKkHE36VMkALeEndq8TgtXEqdEuSJtQOqZCQI=";
+              "tree-sitter-rocq-0.2.0" = "sha256-LZIYvmkcZE43/nnQpJI0rmUlteqF7pVMDBBGF9mXo9I=";
             };
           };
           nativeBuildInputs = [ pkgs.pkg-config ];

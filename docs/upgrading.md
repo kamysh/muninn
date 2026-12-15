@@ -4,6 +4,15 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.0.0 structural search
+
+Upgrade all three binaries together. Existing Git checkouts pick up the new
+parsers at their next successful reconciliation, which rebuilds the chunks
+used to anchor structural results. The previously published
+snapshot remains available until the replacement is ready. Confirm the
+upgrade by searching for a known symbol and its callers in the intended
+checkout. Use the `definition` relation for an exact symbol lookup.
+
 ## Clean deployment of 1.4.0
 
 Use an empty Muninn database for the new index. Before switching, record your

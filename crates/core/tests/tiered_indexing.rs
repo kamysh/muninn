@@ -211,6 +211,76 @@ fn pending_chunk(repo_id: Uuid, file_path: &str, content: &str) -> Chunk {
 }
 
 #[tokio::test]
+async fn backfill_skips_cascading_deletes_and_retries_survivors() -> anyhow::Result<()> {
+    let mut writer = connect().await;
+    let mut collector = support::connect().await?;
+    let repo = store::register_repo(
+        &mut writer,
+        &format!("/tmp/backfill-locks-{}", Uuid::new_v4()),
+        "backfill-locks",
+        TEST_DIM,
+    )
+    .await?;
+    let id = repo.id;
+    let schema = store::repo_schema(id);
+    let embedder = StubEmbedder { dim: TEST_DIM };
+    let outcome = AssertUnwindSafe(async {
+        // Bound a regression even though the collector waits for us to finish.
+        writer.batch_execute("SET lock_timeout = '2s'").await?;
+        let locked = pending_chunk(id, "old.js", "shared content");
+        store::upsert_chunk(&writer, &locked).await?;
+        store::upsert_chunk(&writer, &pending_chunk(id, "live.js", "shared content")).await?;
+        let version = Uuid::new_v4();
+        writer
+            .execute(
+                &format!(
+                    "INSERT INTO {schema}.file_versions(id,path,content_hash,tier)
+                      SELECT $1,file_path,content_hash,tier FROM {schema}.chunks WHERE id=$2"
+                ),
+                &[&version, &locked.id],
+            )
+            .await?;
+        writer
+            .execute(
+                &format!("UPDATE {schema}.chunks SET file_version=$1 WHERE id=$2"),
+                &[&version, &locked.id],
+            )
+            .await?;
+
+        // Hold the same chunk lock as garbage collection, without relying on timing.
+        let tx = collector.transaction().await?;
+        let delete = format!("DELETE FROM {schema}.file_versions WHERE id=$1");
+        assert_eq!(tx.execute(&delete, &[&version]).await?, 1);
+        assert_eq!(
+            backfill_once(&mut writer, id, &embedder, TEST_DIM).await?,
+            1
+        );
+        assert_eq!(
+            backfill_once(&mut writer, id, &embedder, TEST_DIM).await?,
+            0
+        );
+        assert!(store::has_pending_embeddings(&writer, id).await?);
+        tx.rollback().await?;
+
+        assert_eq!(
+            backfill_once(&mut writer, id, &embedder, TEST_DIM).await?,
+            1
+        );
+        assert!(!store::has_pending_embeddings(&writer, id).await?);
+        let chunks = read_chunks(&writer, id).await;
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks
+            .iter()
+            .all(|c| c.has_embedding && c.embedding_state == "embedded"));
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    store::delete_repo(&mut writer, id).await?;
+    outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[tokio::test]
 async fn backfill_dedups_identical_content() {
     let mut client = connect().await;
     let repo = store::register_repo(

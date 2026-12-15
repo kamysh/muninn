@@ -212,16 +212,6 @@ pub async fn search_structural(
 ) -> Result<serde_json::Value> {
     let mut search_client =
         db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
-    let (relation, incoming) = match params.relation.as_str() {
-        "callers" => (muninn_core::types::StructuralRelation::Calls, true),
-        "callees" => (muninn_core::types::StructuralRelation::Calls, false),
-        "imports" => (muninn_core::types::StructuralRelation::Imports, false),
-        "defines" => (muninn_core::types::StructuralRelation::Defines, false),
-        "inheritors" => (muninn_core::types::StructuralRelation::InheritsFrom, true),
-        "inherits" => (muninn_core::types::StructuralRelation::InheritsFrom, false),
-        other => return Err(anyhow::anyhow!("unknown relation: {}", other)),
-    };
-
     let search_params = SearchParams {
         query: String::new(),
         repo: params.repo,
@@ -229,6 +219,28 @@ pub async fn search_structural(
         limit: None,
         exact: None,
     };
+    if params.relation == "definition" {
+        if let Some(target) = resolve_worktree(ctx, &search_params).await? {
+            let (symbols, view) =
+                worktrees::query_definitions_report(&mut search_client, &target, &params.symbol)
+                    .await?;
+            return Ok(serde_json::json!({"symbols": symbols, "candidates": [], "view": view}));
+        }
+        let repo = resolve_repo(&ctx.client, &search_params).await?;
+        let symbols = graph::query_definitions(&mut search_client, repo.id, &params.symbol).await?;
+        return Ok(serde_json::json!({"symbols": symbols, "candidates": []}));
+    }
+    let (relation, incoming) = match params.relation.as_str() {
+        "callers" => (muninn_core::types::StructuralRelation::Calls, true),
+        "callees" => (muninn_core::types::StructuralRelation::Calls, false),
+        "imports" => (muninn_core::types::StructuralRelation::Imports, false),
+        "imported_by" => (muninn_core::types::StructuralRelation::Imports, true),
+        "defines" => (muninn_core::types::StructuralRelation::Defines, false),
+        "inheritors" => (muninn_core::types::StructuralRelation::InheritsFrom, true),
+        "inherits" => (muninn_core::types::StructuralRelation::InheritsFrom, false),
+        other => return Err(anyhow::anyhow!("unknown relation: {}", other)),
+    };
+
     let (candidates, view) = if let Some(target) = resolve_worktree(ctx, &search_params).await? {
         let (candidates, coverage) = worktrees::query_relationships_report(
             &mut search_client,
