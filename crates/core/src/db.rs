@@ -339,6 +339,7 @@ mod migration_tests {
                     "repo-checkout-symlinks",
                     "repo-file-layout",
                     "repo-policy-file-limits",
+                    "repo-structural-analysis-revision",
                 ],
             ),
         ] {
