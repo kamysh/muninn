@@ -468,10 +468,10 @@ pub async fn has_pending_embeddings(client: &Client, repo_id: Uuid) -> Result<bo
         .get(0))
 }
 
-/// Set the embedding (and flip `embedding_state` to 'embedded') for every still
-/// -pending chunk whose `content_hash` matches — fanning one embedding out to all
-/// duplicate chunks. Returns the number of rows updated. Spec: Muninn.IndexFsm
-/// .EmbedStep (Pending → Embedded; never touches an already-embedded chunk).
+/// Resolve unlocked pending duplicates and return the number of rows updated.
+/// File-version garbage collection can cascade through chunks in a different
+/// order. Never wait on those rows while holding other chunk locks. Surviving
+/// skipped rows remain pending for the next backfill pass.
 pub(crate) async fn set_embeddings_for_contents(
     client: &Client,
     repo_id: Uuid,
@@ -489,13 +489,19 @@ pub(crate) async fn set_embeddings_for_contents(
     let n = client
         .execute(
             &format!(
-                "UPDATE {table} AS c
-                 SET embedding = incoming.embedding,
-                     embedding_state = CASE WHEN incoming.embedding IS NULL THEN 'absent' ELSE 'embedded' END
-                 FROM unnest($1::bytea[], $2::text[], $3::public.vector[])
-                    AS incoming(hash, content, embedding)
-                 WHERE c.content_hash = incoming.hash AND c.content = incoming.content
-                   AND c.embedding_state = 'pending'"
+                "WITH locked AS (
+                     SELECT c.id, incoming.embedding
+                     FROM {table} AS c
+                     JOIN unnest($1::bytea[], $2::text[], $3::public.vector[])
+                        AS incoming(hash, content, embedding)
+                       ON c.content_hash = incoming.hash AND c.content = incoming.content
+                     WHERE c.embedding_state = 'pending'
+                     FOR UPDATE OF c SKIP LOCKED
+                 )
+                 UPDATE {table} AS c
+                 SET embedding = locked.embedding,
+                     embedding_state = CASE WHEN locked.embedding IS NULL THEN 'absent' ELSE 'embedded' END
+                 FROM locked WHERE c.id = locked.id"
             ),
             &[&hashes, &texts, &vectors],
         )

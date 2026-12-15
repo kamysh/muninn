@@ -324,6 +324,54 @@ pub async fn query_relationships(
     .await
 }
 
+pub async fn query_definitions(
+    client: &mut Client,
+    repo_id: Uuid,
+    name: &str,
+) -> Result<Vec<Symbol>> {
+    if let Some(target) = crate::worktrees::base_target(client, repo_id).await? {
+        return Ok(
+            crate::worktrees::query_definitions_report(client, &target, name)
+                .await?
+                .0,
+        );
+    }
+    let guard = crate::maintenance::read(client, repo_id).await?;
+    let hidden = crate::maintenance::legacy_hidden_paths(&guard, repo_id).await?;
+    query_definitions_unlocked(guard.client(), repo_id, name, &hidden).await
+}
+
+pub(crate) async fn query_definitions_unlocked(
+    client: &Client,
+    repo_id: Uuid,
+    name: &str,
+    hidden: &std::collections::BTreeSet<String>,
+) -> Result<Vec<Symbol>> {
+    let rows = structural_rows(
+        client,
+        repo_id,
+        name,
+        "MATCH (n {name: $sym_name}) RETURN {chunk_id: n.chunk_id, name: n.name,
+         file_path: n.file_path, kind: n.kind, range: {start: n.start_line, end: n.end_line}}",
+    )
+    .await?;
+    let mut symbols: Vec<Symbol> = decode_structural_rows(rows)?;
+    symbols.retain(|symbol| !hidden.contains(&symbol.file_path));
+    sort_definitions(&mut symbols);
+    Ok(symbols)
+}
+
+pub(crate) fn sort_definitions(symbols: &mut [Symbol]) {
+    symbols.sort_by(|a, b| {
+        (&a.file_path, a.range.start, a.range.end, a.chunk_id).cmp(&(
+            &b.file_path,
+            b.range.start,
+            b.range.end,
+            b.chunk_id,
+        ))
+    });
+}
+
 pub(crate) async fn query_relationships_unlocked(
     client: &Client,
     repo_id: Uuid,
@@ -332,17 +380,12 @@ pub(crate) async fn query_relationships_unlocked(
     incoming: bool,
     hidden: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<StructuralMatch>> {
-    let gname = graph_name(repo_id);
-
     let edge_type = match relation {
         StructuralRelation::Calls => "CALLS",
         StructuralRelation::Imports => "IMPORTS",
         StructuralRelation::Defines => "DEFINES",
         StructuralRelation::InheritsFrom => "INHERITS_FROM",
     };
-
-    let params = serde_json::json!({ "sym_name": symbol_name });
-    let agtype_json = params.to_string();
 
     // edge_type is a &'static str from a closed match — never user input.
     let pattern = if incoming {
@@ -358,6 +401,34 @@ pub(crate) async fn query_relationships_unlocked(
                            kind: b.kind, range: {{start: b.start_line, end: b.end_line}}}}}}"
     );
 
+    #[derive(serde::Deserialize)]
+    struct Endpoints {
+        source: Symbol,
+        target: Symbol,
+    }
+    let rows = structural_rows(client, repo_id, symbol_name, &cypher).await?;
+    let mut edges = Vec::new();
+    for Endpoints { source, target } in decode_structural_rows(rows)? {
+        if !hidden.contains(&source.file_path) && !hidden.contains(&target.file_path) {
+            edges.push(StructuralMatch {
+                source,
+                target,
+                relation: relation.clone(),
+            });
+        }
+    }
+    sort_relationships(&mut edges, incoming);
+    Ok(edges)
+}
+
+async fn structural_rows(
+    client: &Client,
+    repo_id: Uuid,
+    name: &str,
+    cypher: &str,
+) -> Result<Vec<tokio_postgres::SimpleQueryMessage>> {
+    let gname = graph_name(repo_id);
+    let agtype_json = serde_json::json!({"sym_name": name}).to_string();
     let stmt = format!("muninn_qrel_{}", Uuid::new_v4().simple());
     let prepare = format!(
         "PREPARE {stmt}(agtype) AS SELECT r::text \
@@ -368,30 +439,24 @@ pub(crate) async fn query_relationships_unlocked(
     let exec = format!("EXECUTE {}('{}')", stmt, sql_esc(&agtype_json));
     let msgs = client.simple_query(&exec).await;
     let _ = client.simple_query(&format!("DEALLOCATE {}", stmt)).await;
-    let msgs = msgs?;
+    Ok(msgs?)
+}
 
-    let mut edges = Vec::new();
-    for msg in msgs {
-        if let tokio_postgres::SimpleQueryMessage::Row(row) = msg {
-            #[derive(serde::Deserialize)]
-            struct Endpoints {
-                source: Symbol,
-                target: Symbol,
-            }
-            let Endpoints { source, target } =
-                serde_json::from_str(row.get(0).context("missing graph relationship")?)
-                    .context("decode graph relationship endpoints")?;
-            if !hidden.contains(&source.file_path) && !hidden.contains(&target.file_path) {
-                edges.push(StructuralMatch {
-                    source,
-                    target,
-                    relation: relation.clone(),
-                });
-            }
-        }
-    }
-    sort_relationships(&mut edges, incoming);
-    Ok(edges)
+fn decode_structural_rows<T: serde::de::DeserializeOwned>(
+    rows: Vec<tokio_postgres::SimpleQueryMessage>,
+) -> Result<Vec<T>> {
+    rows.into_iter()
+        .filter_map(|msg| match msg {
+            tokio_postgres::SimpleQueryMessage::Row(row) => Some(
+                row.get(0)
+                    .context("missing structural search result")
+                    .and_then(|json| {
+                        serde_json::from_str(json).context("decode structural search result")
+                    }),
+            ),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn sort_relationships(edges: &mut [StructuralMatch], incoming: bool) {

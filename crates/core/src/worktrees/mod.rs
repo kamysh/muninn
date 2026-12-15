@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio_postgres::{Client, Transaction};
+use tokio_postgres::{types::Json, Client, Transaction};
 use uuid::Uuid;
 
 mod initial;
@@ -97,16 +97,22 @@ fn schema(family: Uuid) -> String {
     format!("\"{}\"", store::repo_schema(family))
 }
 
+const ANALYSIS_REVISION: &str = "muninn-2.0-tree-sitter-0.25-extractor-8";
+const DEFAULT_CHUNK_REVISION: &str = "muninn-2.0-tree-sitter-0.25-extractor-2";
+
 async fn ensure_checkout_schema(client: &mut Client, family: Uuid) -> Result<()> {
     let schema = store::repo_schema(family);
     let exists: bool = client
         .query_one(
             "SELECT to_regclass($1) IS NOT NULL AND EXISTS
               (SELECT FROM pg_attribute WHERE attrelid=to_regclass($2)
-                AND attname='structured' AND NOT attisdropped)",
+                AND attname='structured' AND NOT attisdropped) AND EXISTS
+              (SELECT FROM pg_attribute WHERE attrelid=to_regclass($3)
+                AND attname='analysis_revision' AND NOT attisdropped)",
             &[
                 &format!("{schema}.checkout_file_versions"),
                 &format!("{schema}.file_versions"),
+                &format!("{schema}.checkout_structural_snapshots"),
             ],
         )
         .await?
@@ -697,6 +703,16 @@ struct SourceFile {
     structured: bool,
     hash: Vec<u8>,
     tier: Tier,
+    language: Option<parser::Language>,
+}
+
+impl SourceFile {
+    fn chunk_revision(&self) -> Option<&'static str> {
+        match self.language.filter(|_| self.structured)? {
+            parser::Language::Agda => Some(ANALYSIS_REVISION),
+            _ => Some(DEFAULT_CHUNK_REVISION),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -933,11 +949,12 @@ fn scan_changed_file(
     let Ok(source) = String::from_utf8(bytes) else {
         return Ok(None);
     };
+    let path = relative
+        .to_str()
+        .context("indexed file path is not UTF-8")?;
     Ok(Some(SourceFile {
-        path: relative
-            .to_str()
-            .context("indexed file path is not UTF-8")?
-            .to_owned(),
+        path: path.to_owned(),
+        language: parser::Language::detect_source(path, &source),
         hash: content_sha256(&source),
         structured: source.len() as u64 <= limits.structural_bytes,
         source: Some(source),
@@ -1055,6 +1072,17 @@ async fn reconcile_checkout_pass(
     let generation: i64 = row.get(3);
     let root: Vec<u8> = row.get(4);
     let initialized: bool = row.get(2);
+    let analysis_current = initialized
+        && tx
+            .query_one(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {s}.checkout_structural_snapshots
+            WHERE checkout=$1 AND analysis_revision=$2)"
+                ),
+                &[&target.checkout, &ANALYSIS_REVISION],
+            )
+            .await?
+            .get::<_, bool>(0);
     let initial_linked = !initialized && target.graph != target.family;
     let policy = crate::family_policy::runtime::policy(&tx, target.family).await?;
     let selection = crate::family_policy::runtime::Selection::new(
@@ -1068,7 +1096,7 @@ async fn reconcile_checkout_pass(
     } else {
         BTreeMap::new()
     };
-    let candidates = if initialized
+    let candidates = if analysis_current
         && row.get::<_, Option<String>>(5).as_deref() == Some(stamp.as_str())
         && !row.get::<_, bool>(6)
         && !row.get::<_, bool>(7)
@@ -1082,7 +1110,9 @@ async fn reconcile_checkout_pass(
     if candidates.is_some() {
         let ids: Vec<Uuid> = previous.values().copied().collect();
         for row in tx.query(
-            &format!("SELECT v.id,v.path,v.content_hash,v.tier,octet_length(c.source)::bigint FROM {s}.file_versions v LEFT JOIN {s}.file_content_cache c ON c.file_version=v.id WHERE v.id=ANY($1)"),
+            &format!("SELECT v.id,v.path,v.content_hash,v.tier,octet_length(c.source)::bigint,
+                CASE WHEN v.chunk_revision IS NOT NULL THEN split_part(c.source, chr(10), 1) END
+                FROM {s}.file_versions v LEFT JOIN {s}.file_content_cache c ON c.file_version=v.id WHERE v.id=ANY($1)"),
             &[&ids],
         ).await? {
             let id: Uuid = row.get(0);
@@ -1093,6 +1123,9 @@ async fn reconcile_checkout_pass(
                 break;
             }
             inherited.insert(path.clone(), SourceFile {
+                language: parser::Language::detect_source(
+                    &path, row.get::<_, Option<&str>>(5).unwrap_or_default(),
+                ),
                 path,
                 hash: row.get(2),
                 tier: Tier::from_i16(row.get(3)).context("invalid stored file tier")?,
@@ -1142,7 +1175,7 @@ async fn reconcile_checkout_pass(
     if initial_linked && git_stamp(git).await? != stamp {
         return Ok(false);
     }
-    let structural = if refresh_graph || !initialized || previous != desired {
+    let structural = if refresh_graph || !analysis_current || previous != desired {
         Some(
             prepare_graph(
                 client,
@@ -1150,7 +1183,7 @@ async fn reconcile_checkout_pass(
                 files,
                 &previous,
                 &desired,
-                fast_changes.is_some() && !refresh_graph,
+                fast_changes.is_some() && !refresh_graph && analysis_current,
                 selection.limits().structural_bytes,
             )
             .await?,
@@ -1263,9 +1296,10 @@ async fn reconcile_checkout_pass(
             .await?;
         }
         tx.execute(
-            &format!("INSERT INTO {s}.checkout_structural_snapshots(checkout,nodes,edges) VALUES($1,$2,$3)
-              ON CONFLICT(checkout) DO UPDATE SET nodes=EXCLUDED.nodes,edges=EXCLUDED.edges"),
-            &[&target.checkout, &nodes, &edges],
+            &format!("INSERT INTO {s}.checkout_structural_snapshots(checkout,nodes,edges,analysis_revision) VALUES($1,$2,$3,$4)
+              ON CONFLICT(checkout) DO UPDATE SET nodes=EXCLUDED.nodes,edges=EXCLUDED.edges,
+                analysis_revision=EXCLUDED.analysis_revision"),
+            &[&target.checkout, &nodes, &edges, &ANALYSIS_REVISION],
         ).await.context("publish checkout structural index")?;
     }
     tx.execute(
@@ -1400,10 +1434,6 @@ async fn prepare_graph(
     let started = std::time::Instant::now();
     let s = schema(target.family);
     let versions: Vec<Uuid> = desired.values().copied().collect();
-    // Bump this identity when grammar, parser, or relationship extraction
-    // behavior changes. The language is included separately below.
-    const ANALYSIS_REVISION: &str =
-        "tree-sitter-0.22.6-rust-0.21.2-python-0.21.0-js-0.21.4-typescript-0.21.2-extractor-1";
     let changed_files: BTreeSet<String> = previous
         .keys()
         .chain(desired.keys())
@@ -1423,8 +1453,8 @@ async fn prepare_graph(
             )
             .await?
         {
-            let symbols: Vec<Symbol> = serde_json::from_value(row.get(0))?;
-            let edges: Vec<StructuralEdge> = serde_json::from_value(row.get(1))?;
+            let Json(symbols) = row.try_get::<_, Json<Vec<Symbol>>>(0)?;
+            let Json(edges) = row.try_get::<_, Json<Vec<StructuralEdge>>>(1)?;
             let ids: std::collections::HashSet<_> =
                 symbols.iter().map(|symbol| symbol.chunk_id).collect();
             if edges
@@ -1441,32 +1471,37 @@ async fn prepare_graph(
     }
     if patchable {
         for path in &changed_files {
-            let (Some(version), Some(lang)) = (previous.get(path), parser::detect_language(path))
-            else {
+            let Some(version) = previous.get(path) else {
                 continue;
             };
-            let identity = format!("{ANALYSIS_REVISION}:{lang:?}");
             let row = tx.query_opt(
-                &format!("SELECT octet_length(c.source)::bigint,a.symbols FROM {s}.file_content_cache c LEFT JOIN {s}.file_analysis_cache a ON a.file_version=c.file_version AND a.analysis_identity=$2 WHERE c.file_version=$1"),
-                &[version, &identity],
+                &format!("SELECT octet_length(c.source)::bigint,a.symbols FROM {s}.file_content_cache c
+                  JOIN {s}.file_versions v ON v.id=c.file_version
+                  LEFT JOIN {s}.file_analysis_cache a ON a.file_version=c.file_version
+                    AND starts_with(a.analysis_identity, v.chunk_revision || ':')
+                  WHERE c.file_version=$1 AND v.chunk_revision IS NOT NULL"),
+                &[version],
             ).await?;
             let Some(row) = row else {
-                patchable = false;
-                break;
+                continue;
             };
             let size: i64 = row.get(0);
             if size as u64 > structural_limit {
                 continue;
             }
-            let Some(symbols) = row.get::<_, Option<serde_json::Value>>(1) else {
+            let Some(Json(symbols)) =
+                row.try_get::<_, Option<Json<Vec<parser::ParsedSymbol>>>>(1)?
+            else {
                 patchable = false;
                 break;
             };
-            for symbol in serde_json::from_value::<Vec<parser::ParsedSymbol>>(symbols)? {
+            for symbol in symbols {
                 affected_names.insert(symbol.name);
             }
         }
     }
+    // Keep the PostgreSQL rows until their revision is selected. Decode each
+    // matching payload directly into typed records without building a JSON tree.
     let mut cached = HashMap::new();
     for row in tx.query(
         &format!("SELECT file_version,analysis_identity,symbols,candidates FROM {s}.file_analysis_cache WHERE file_version=ANY($1)"),
@@ -1474,7 +1509,7 @@ async fn prepare_graph(
     ).await? {
         cached.insert(
             (row.get::<_, Uuid>(0), row.get::<_, String>(1)),
-            (row.get::<_, serde_json::Value>(2), row.get::<_, serde_json::Value>(3)),
+            row,
         );
     }
     let mut chunks: HashMap<Uuid, Vec<(Uuid, u32)>> = HashMap::new();
@@ -1496,22 +1531,22 @@ async fn prepare_graph(
     let mut parsed = Vec::new();
     let mut pending_analysis = Vec::new();
     let mut names: HashMap<String, Vec<(String, Uuid)>> = HashMap::new();
+    let mut module_paths: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut module_ids = BTreeSet::new();
     let mut ranges: HashMap<(String, u32), Uuid> = HashMap::new();
     for file in files {
-        let Some(lang) = parser::detect_language(&file.path) else {
+        let (Some(lang), Some(revision)) = (file.language, file.chunk_revision()) else {
             continue;
         };
-        if !file.structured {
-            continue;
-        }
         let version = desired[&file.path];
-        let identity = format!("{ANALYSIS_REVISION}:{lang:?}");
+        let identity = format!("{revision}:{lang:?}");
         let (symbols, candidates): (Vec<parser::ParsedSymbol>, Vec<parser::ParsedEdge>) =
             match cached.remove(&(version, identity.clone())) {
-                Some((symbols, candidates)) => (
-                    serde_json::from_value(symbols)?,
-                    serde_json::from_value(candidates)?,
-                ),
+                Some(row) => {
+                    let Json(symbols) = row.try_get(2).context("decode cached symbols")?;
+                    let Json(candidates) = row.try_get(3).context("decode cached relationships")?;
+                    (symbols, candidates)
+                }
                 None => {
                     let source = match &file.source {
                         Some(source) => source.clone(),
@@ -1520,8 +1555,7 @@ async fn prepare_graph(
                             &[&version],
                         ).await?.get(0),
                     };
-                    let symbols = parser::parse_file(&source, lang)?;
-                    let candidates = parser::extract_edge_candidates(&symbols, &source, &lang);
+                    let (symbols, candidates) = parser::analyse_file(&source, lang)?;
                     pending_analysis.push((
                         version,
                         identity,
@@ -1534,8 +1568,22 @@ async fn prepare_graph(
         if patchable && changed_files.contains(&file.path) {
             affected_names.extend(symbols.iter().map(|symbol| symbol.name.clone()));
         }
+        let mut agda_anchors = BTreeSet::new();
         for &(id, start) in chunks.get(&version).into_iter().flatten() {
             if let Some(sym) = symbols.iter().find(|sym| sym.range.start == start) {
+                // Long lines can be split into several chunks at the same anchor.
+                if lang == parser::Language::Agda && !agda_anchors.insert(start) {
+                    continue;
+                }
+                if sym.kind == crate::types::SymbolKind::Module {
+                    module_ids.insert(id);
+                    if lang == parser::Language::Agda {
+                        module_paths
+                            .entry(sym.name.clone())
+                            .or_default()
+                            .insert(file.path.clone());
+                    }
+                }
                 nodes.push(graph::SymbolNodeInput {
                     chunk_id: id,
                     name: sym.name.clone(),
@@ -1576,13 +1624,10 @@ async fn prepare_graph(
             &[&ids, &identities, &symbols, &candidates],
         ).await?;
     }
-    let known: std::collections::HashSet<String> = names.keys().cloned().collect();
     let mut edges = Vec::new();
+    let mut unique_agda_edges = std::collections::HashSet::new();
     for (file, candidates) in parsed {
-        for edge in candidates
-            .into_iter()
-            .filter(|edge| known.contains(&edge.to_name))
-        {
+        for edge in candidates {
             if patchable
                 && !changed_files.contains(&file.path)
                 && !affected_names.contains(&edge.to_name)
@@ -1595,9 +1640,25 @@ async fn prepare_graph(
             let Some(candidates) = names.get(&edge.to_name) else {
                 continue;
             };
-            let local = candidates.iter().any(|(path, _)| path == &file.path);
+            let local = edge.agda_scope.as_ref().is_none_or(|scope| scope.local)
+                && candidates.iter().any(|(path, _)| path == &file.path);
             for (path, to) in candidates {
-                if !local || path == &file.path {
+                let eligible = match (&edge.relation, &edge.agda_scope) {
+                    (crate::types::StructuralRelation::Imports, _) => {
+                        module_ids.contains(to) && from != to
+                    }
+                    (_, Some(_)) if local => path == &file.path,
+                    (_, Some(scope)) => scope.modules.iter().any(|module| {
+                        module_paths
+                            .get(module)
+                            .is_some_and(|paths| paths.contains(path))
+                    }),
+                    _ => !local || path == &file.path,
+                };
+                if eligible
+                    && (file.language != Some(parser::Language::Agda)
+                        || unique_agda_edges.insert((*from, *to, edge.relation.clone())))
+                {
                     edges.push(StructuralEdge {
                         from: *from,
                         to: *to,
@@ -1695,6 +1756,47 @@ pub async fn query_relationships(
             .await?
             .0,
     )
+}
+
+pub async fn query_definitions_report(
+    client: &mut Client,
+    target: &Target,
+    name: &str,
+) -> Result<(Vec<Symbol>, CheckoutCoverage)> {
+    ensure_checkout_schema(client, target.family).await?;
+    loop {
+        let guard = crate::maintenance::read(client, target.family).await?;
+        let expected = search::visibility_epoch(&guard, target).await?;
+        let coverage = checkout_coverage(&guard, target).await?;
+        ensure!(
+            coverage.available,
+            "checkout has no available published view"
+        );
+        let hidden: BTreeSet<String> = search::hidden_paths(&guard, target)
+            .await?
+            .into_keys()
+            .map(|path| target.root.join(path).to_string_lossy().into_owned())
+            .collect();
+        let s = schema(target.family);
+        let row = guard
+            .query_opt(
+                &format!("SELECT nodes FROM {s}.checkout_structural_snapshots WHERE checkout=$1"),
+                &[&target.checkout],
+            )
+            .await?;
+        let symbols = if let Some(row) = row {
+            let mut symbols: Vec<Symbol> = serde_json::from_value(row.get(0))?;
+            symbols.retain(|symbol| symbol.name == name && !hidden.contains(&symbol.file_path));
+            graph::sort_definitions(&mut symbols);
+            symbols
+        } else {
+            graph::query_definitions_unlocked(guard.client(), target.graph, name, &hidden).await?
+        };
+        guard.commit().await?;
+        if search::visibility_epoch(client, target).await? == expected {
+            return Ok((symbols, coverage));
+        }
+    }
 }
 
 pub async fn query_relationships_report(

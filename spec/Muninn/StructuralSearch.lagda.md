@@ -1,10 +1,17 @@
 # Which structural relationships a search can return
 
-A structural search selects a published checkout and names a symbol and a
+A definition lookup selects visible symbols whose decoded name matches the
+request, including symbols with no recorded relationships.
+
+A relationship search selects a published checkout and names a symbol and a
 relationship direction. Each candidate has a source and target symbol,
 their file paths and positions, and the relation connecting them. Calls
 and inheritance can be followed in either direction through their
 corresponding operations. These candidates come from name-based analysis.
+Imports follow the edge from the importing module to the imported module.
+`imported_by` follows the same edge in reverse. In Agda, references in
+signatures and expressions can contribute caller candidates. An explicit module
+import or qualification narrows cross-file resolution to that module.
 
 The model requires the relationship and both symbols to belong to the
 selected snapshot, with both endpoint files visible under the current
@@ -33,7 +40,8 @@ open import Data.Nat using (ℕ; _≟_; _≤?_; _≤_)
 open import Data.Bool using (Bool; true; false; if_then_else_)
 open import Data.String using (String; toList)
 import Data.String as String
-open import Data.List using (List; []; _∷_; length)
+open import Data.List using (List; []; _∷_; length; map)
+open import Data.List.Relation.Unary.Unique.Propositional using (Unique)
 open import Data.List.Membership.Propositional using (_∈_)
 import Data.List.Membership.DecPropositional
 module Member = Data.List.Membership.DecPropositional _≟_
@@ -42,6 +50,7 @@ open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Maybe.Properties using (just-injective)
 open import Data.Product using (_×_; _,_)
 open import Data.Empty using (⊥)
+open import Data.Unit using (⊤)
 open import Relation.Nullary using (does; yes; no)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; cong; subst)
 module DB = O.DB
@@ -52,20 +61,105 @@ familyInjective refl = refl
 -- The catalog keeps structural content opaque; the search boundary binds the
 -- requested symbol and relation direction for the selected checkout.
 data StructuralRelation : Set where
-  callers callees imports defines inheritors inherits : StructuralRelation
+  callers callees imports imported-by defines inheritors inherits : StructuralRelation
 
 kind : StructuralRelation → Graph.Relation
 kind callers = Graph.Calls
 kind callees = Graph.Calls
 kind imports = Graph.Imports
+kind imported-by = Graph.Imports
 kind defines = Graph.Defines
 kind inheritors = Graph.InheritsFrom
 kind inherits = Graph.InheritsFrom
 
 incoming : StructuralRelation → Bool
 incoming callers = true
+incoming imported-by = true
 incoming inheritors = true
 incoming _ = false
+
+data AgdaReferenceSite : Set where
+  signature expression : AgdaReferenceSite
+
+-- Within a declaration scope, the signature and named equations use the same
+-- declaration name. A continuation inherits its active clause owner.
+data AgdaFragment : Set where
+  typeSignature namedEquation : String → AgdaFragment
+  withIntroducer withContinuation : AgdaFragment
+
+agdaFragmentOwner : Maybe String → AgdaFragment → Maybe String
+agdaFragmentOwner _ (typeSignature name) = just name
+agdaFragmentOwner _ (namedEquation name) = just name
+agdaFragmentOwner current withIntroducer = current
+agdaFragmentOwner current withContinuation = current
+
+-- The introducer may start on an indented line after the clause head.
+-- Its source position stays on that line and its owner stays the same.
+agdaWithLayoutPreservesOwner : ∀ current →
+  agdaFragmentOwner current withIntroducer ≡
+  agdaFragmentOwner current withContinuation
+agdaWithLayoutPreservesOwner current = refl
+
+record AgdaDeclarationFragment : Set where
+  field
+    declaration : String
+    activeClause : Maybe String
+    fragment : AgdaFragment
+    belongsTo : agdaFragmentOwner activeClause fragment ≡ just declaration
+
+record AgdaDeclaration (Scope : Set) : Set where
+  field
+    scope : Scope
+    name : String
+    range : T.LineRange
+
+agdaDeclarationKey : ∀ {Scope} → AgdaDeclaration Scope → Scope × String
+agdaDeclarationKey entry = AgdaDeclaration.scope entry , AgdaDeclaration.name entry
+
+record AgdaDeclarationIndex (Scope : Set) : Set where
+  field
+    declarations : List (AgdaDeclaration Scope)
+    onePerScopeAndName : Unique (map agdaDeclarationKey declarations)
+
+data AgdaReferenceScope : Set where
+  unqualified : List String → AgdaReferenceScope
+  qualified : String → AgdaReferenceScope
+
+-- Open module names here have already been filtered by the import directives
+-- for the spelling at the reference site. Qualification has priority over a
+-- same-named local declaration.
+data AgdaReferenceTarget : Set where
+  inSourceFile : AgdaReferenceTarget
+  inModule : String → AgdaReferenceTarget
+
+agdaVisibleTarget : AgdaReferenceScope → Bool → AgdaReferenceTarget → Set
+agdaVisibleTarget (unqualified _) true inSourceFile = ⊤
+agdaVisibleTarget (unqualified modules) false (inModule name) = name ∈ modules
+agdaVisibleTarget (qualified moduleName) _ (inModule name) = name ≡ moduleName
+agdaVisibleTarget _ _ _ = ⊥
+
+record AgdaReference : Set where
+  field
+    origin : AgdaDeclarationFragment
+    site : AgdaReferenceSite
+    scope : AgdaReferenceScope
+    localMatch : Bool
+    target : AgdaReferenceTarget
+    visible : agdaVisibleTarget scope localMatch target
+
+-- Each import edge runs from the enclosing module to the explicit import.
+-- Both query directions use the same recorded pair.
+data AgdaImportSite : Set where
+  beforeFileModule : AgdaImportSite
+  insideModule : String → AgdaImportSite
+
+agdaImportOwner : String → AgdaImportSite → String
+agdaImportOwner fileModule beforeFileModule = fileModule
+agdaImportOwner _ (insideModule enclosing) = enclosing
+
+agdaImportMatches : Bool → String → String → String → Set
+agdaImportMatches reverse query importer imported =
+  (if reverse then imported else importer) ≡ query
 
 -- Payload interpretation is fixed by the source adapter for the stored
 -- parser/representation version; the dispatcher cannot choose a query outcome.
@@ -99,11 +193,10 @@ record SelectedSnapshot (owner : O.Owner) (checkout : ℕ) (world : O.World) : S
         pointerAt : DB.lookup pointer world ≡ just (O.recordOf owner (O.publishedView checkout root))
         snapshotAt : DB.lookup root world ≡ just (O.recordOf owner (O.structuralSnapshot checkout nodes edges payload))
 
-module Family (family checkout pointer : ℕ) (world : O.World)
+module SnapshotSymbols (family checkout pointer : ℕ) (world : O.World)
   (policy : Policy.Family.Saved family pointer world) (viewsValid : Published.Valid world)
   (filesValid : Content.Family.WellFormed (Policy.Family.rule family pointer policy) world)
-  (view : SelectedSnapshot (O.family family) checkout world) (querySymbol : String) (relation : StructuralRelation)
-  (decoder : Decoder) where
+  (view : SelectedSnapshot (O.family family) checkout world) where
   owner = O.family family
   selection = Policy.Family.rule family pointer policy
   module Files = Content.Family selection
@@ -145,6 +238,25 @@ module Family (family checkout pointer : ℕ) (world : O.World)
 
   symbolIsCurrent : ∀ (hit : SymbolHit) → SymbolHit.key hit ∈ SelectedSnapshot.nodes view
   symbolIsCurrent = SymbolHit.inSnapshot
+
+  record Definition (decoder : Decoder) (querySymbol : String) : Set where
+    field
+      hit : SymbolHit
+      dataRow : SymbolData
+      decoded : Decoder.symbol decoder (SymbolHit.text hit) ≡ just dataRow
+      nameMatches : SymbolData.name dataRow ≡ querySymbol
+
+  record DefinitionResponse (decoder : Decoder) (querySymbol : String) : Set where
+    field
+      rows : List (Definition decoder querySymbol)
+      complete : ∀ hit → hit ∈ rows
+
+module Family (family checkout pointer : ℕ) (world : O.World)
+  (policy : Policy.Family.Saved family pointer world) (viewsValid : Published.Valid world)
+  (filesValid : Content.Family.WellFormed (Policy.Family.rule family pointer policy) world)
+  (view : SelectedSnapshot (O.family family) checkout world) (querySymbol : String) (relation : StructuralRelation)
+  (decoder : Decoder) where
+  open SnapshotSymbols family checkout pointer world policy viewsValid filesValid view public
 
   record Candidate : Set where
     field edgeKey : ℕ

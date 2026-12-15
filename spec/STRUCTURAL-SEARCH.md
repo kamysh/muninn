@@ -6,6 +6,23 @@ When the same name has multiple eligible definitions, every matching candidate
 is retained. Each result includes the two symbols and their source paths,
 positions, and relationship evidence; agents may narrow the query.
 
+The `definition` lookup returns the visible nodes whose names exactly
+match the request, even when they have no relationships. `defines`
+continues to follow outgoing containment relationships. Go functions and
+methods contribute named nodes and call relationships. Go calls follow
+Muninn's existing name-based resolution, including calls across files.
+Muninn 2.0 extends structural indexing to C, C++, Java, Bash, C#, Kotlin,
+Swift, Ruby, PHP, Scala, Lua, Agda, Lean, Coq, OCaml, and Haskell. Supported
+declarations contribute exact names and original source positions. References
+and applications are syntax-based candidates. Bash scripts can be recognized
+by their file extension or Bash shebang. For literate Agda, only Agda
+code blocks contribute symbols and their positions remain in the original file.
+Each published structural snapshot records which parser bundle produced it.
+When that version changes, the next successful checkout reconciliation
+rebuilds the structural snapshot and parser-dependent chunks, including for
+unchanged source files. The old snapshot remains readable until the
+replacement is published.
+
 The catalog keeps structural content opaque; the search boundary binds the
 requested symbol and relation direction for the selected checkout.
 

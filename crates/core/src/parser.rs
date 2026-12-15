@@ -2,23 +2,157 @@ use crate::types::{LineRange, StructuralRelation, SymbolKind};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+mod agda;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Language {
     Rust,
+    Go,
+    C,
+    Cpp,
+    Java,
+    Bash,
+    CSharp,
+    Kotlin,
+    Swift,
+    Ruby,
+    Php,
+    Scala,
+    Lua,
+    Agda,
+    Lean,
+    Coq,
+    OCaml,
+    OCamlInterface,
+    Haskell,
     Python,
     JavaScript,
     TypeScript,
 }
 
 pub fn detect_language(path: &str) -> Option<Language> {
+    if path.ends_with(".lagda.md") {
+        return Some(Language::Agda);
+    }
     let ext = std::path::Path::new(path).extension()?.to_str()?;
     match ext {
         "rs" => Some(Language::Rust),
+        "go" => Some(Language::Go),
+        "c" => Some(Language::C),
+        "C" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Some(Language::Cpp),
+        "java" => Some(Language::Java),
+        "sh" | "bash" => Some(Language::Bash),
+        "cs" => Some(Language::CSharp),
+        "kt" | "kts" => Some(Language::Kotlin),
+        "swift" => Some(Language::Swift),
+        "rb" => Some(Language::Ruby),
+        "php" => Some(Language::Php),
+        "scala" | "sc" => Some(Language::Scala),
+        "lua" => Some(Language::Lua),
+        "agda" => Some(Language::Agda),
+        "lean" => Some(Language::Lean),
+        "v" => Some(Language::Coq),
+        "ml" => Some(Language::OCaml),
+        "mli" => Some(Language::OCamlInterface),
+        "hs" => Some(Language::Haskell),
         "py" => Some(Language::Python),
         "js" | "jsx" => Some(Language::JavaScript),
         "ts" | "tsx" => Some(Language::TypeScript),
         _ => None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn detects_extensionless_bash_scripts() {
+    for shebang in [
+        "#!/bin/bash -e",
+        "#!/usr/bin/env bash",
+        "#!/usr/bin/env -S bash -e",
+    ] {
+        let source = format!("{shebang}\nbuild() {{ echo done; }}\n");
+        let language = Language::detect_source("scripts/build", &source).unwrap();
+        assert_eq!(language, Language::Bash);
+        assert!(parse_file(&source, language)
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol.name == "build"));
+    }
+    assert_eq!(Language::detect_source("notes", "# bash\nbuild() {}"), None);
+}
+
+impl Language {
+    pub(crate) fn detect_source(path: &str, source: &str) -> Option<Self> {
+        detect_language(path).or_else(|| {
+            let mut words = source
+                .lines()
+                .next()?
+                .strip_prefix("#!")?
+                .split_whitespace();
+            let interpreter = std::path::Path::new(words.next()?).file_name()?.to_str()?;
+            match interpreter {
+                "bash" => Some(Self::Bash),
+                "env" => match words.next() {
+                    Some("bash") => Some(Self::Bash),
+                    Some("-S") if words.next() == Some("bash") => Some(Self::Bash),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+    }
+
+    fn grammar(self) -> tree_sitter::Language {
+        match self {
+            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
+            Self::Go => tree_sitter_go::LANGUAGE.into(),
+            Self::Python => tree_sitter_python::LANGUAGE.into(),
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::C => tree_sitter_c::LANGUAGE.into(),
+            Self::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+            Self::Java => tree_sitter_java::LANGUAGE.into(),
+            Self::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            Self::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            Self::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Self::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+            Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+            Self::Scala => tree_sitter_scala::LANGUAGE.into(),
+            Self::Lua => tree_sitter_lua::LANGUAGE.into(),
+            Self::Agda => tree_sitter_agda::LANGUAGE.into(),
+            Self::Lean => tree_sitter_lean4::language(),
+            Self::Coq => tree_sitter_rocq::LANGUAGE.into(),
+            Self::OCaml => tree_sitter_ocaml::LANGUAGE_OCAML.into(),
+            Self::OCamlInterface => tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into(),
+            Self::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        }
+    }
+}
+
+// Keep every newline and byte offset in the original Markdown file.
+fn agda_code(source: &str) -> Option<String> {
+    if !source.lines().any(|line| line.trim() == "```agda") {
+        return None;
+    }
+    let mut active = false;
+    let mut code = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let fence = line.trim();
+        if active && fence == "```" {
+            active = false;
+        } else if !active && fence == "```agda" {
+            active = true;
+        } else if active {
+            code.push_str(line);
+            continue;
+        }
+        code.extend(
+            line.bytes()
+                .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
+        );
+    }
+    Some(code)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +171,14 @@ pub struct ParsedEdge {
     /// Name of the target symbol.
     pub to_name: String,
     pub relation: StructuralRelation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agda_scope: Option<AgdaScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AgdaScope {
+    pub local: bool,
+    pub modules: Vec<String>,
 }
 
 /// Extract intra-file structural edges from a parsed symbol list.
@@ -55,6 +197,12 @@ pub fn extract_edges(
     language: &Language,
     known: &std::collections::HashSet<String>,
 ) -> Vec<ParsedEdge> {
+    if *language == Language::Agda {
+        return agda::edges(source)
+            .into_iter()
+            .filter(|edge| known.contains(&edge.to_name))
+            .collect();
+    }
     let mut edges = extract_defines(symbols);
     edges.extend(extract_calls(symbols, source, language, Some(known)));
     edges
@@ -68,6 +216,9 @@ pub fn extract_edge_candidates(
     source: &str,
     language: &Language,
 ) -> Vec<ParsedEdge> {
+    if *language == Language::Agda {
+        return agda::edges(source);
+    }
     let mut edges = extract_defines(symbols);
     edges.extend(extract_calls(symbols, source, language, None));
     edges
@@ -90,6 +241,7 @@ fn extract_defines(symbols: &[ParsedSymbol]) -> Vec<ParsedEdge> {
                     from_range: outer.range.clone(),
                     to_name: inner.name.clone(),
                     relation: StructuralRelation::Defines,
+                    agda_scope: None,
                 });
             }
         }
@@ -107,12 +259,11 @@ fn extract_calls(
     known: Option<&std::collections::HashSet<String>>,
 ) -> Vec<ParsedEdge> {
     let mut parser = tree_sitter::Parser::new();
-    let ts_lang = match language {
-        Language::Rust => tree_sitter_rust::language(),
-        Language::Python => tree_sitter_python::language(),
-        Language::JavaScript => tree_sitter_javascript::language(),
-        Language::TypeScript => tree_sitter_typescript::language_typescript(),
-    };
+    let ts_lang = language.grammar();
+    let literate = (*language == Language::Agda)
+        .then(|| agda_code(source))
+        .flatten();
+    let source = literate.as_deref().unwrap_or(source);
     if parser.set_language(&ts_lang).is_err() {
         return vec![];
     }
@@ -122,9 +273,18 @@ fn extract_calls(
     };
 
     let call_node_kind = match language {
-        Language::Rust => "call_expression",
         Language::Python => "call",
-        Language::JavaScript | Language::TypeScript => "call_expression",
+        Language::Java => "method_invocation",
+        Language::Bash => "command",
+        Language::CSharp => "invocation_expression",
+        Language::Ruby => "call",
+        Language::Php => "function_call_expression",
+        Language::Lua => "function_call",
+        Language::Lean => "application",
+        Language::OCaml | Language::OCamlInterface => "application_expression",
+        Language::Haskell => "apply",
+        Language::Coq => "application",
+        _ => "call_expression",
     };
 
     let mut edges = Vec::new();
@@ -134,7 +294,7 @@ fn extract_calls(
             continue;
         }
         // Find the tree-sitter node that corresponds to this function's range.
-        let func_node = match find_node_at_range(tree.root_node(), source, &sym.range) {
+        let func_node = match find_node_at_range(tree.root_node(), source, &sym.range, *language) {
             Some(n) => n,
             None => continue,
         };
@@ -149,6 +309,7 @@ fn extract_calls(
                     from_range: sym.range.clone(),
                     to_name: callee,
                     relation: StructuralRelation::Calls,
+                    agda_scope: None,
                 });
             }
         }
@@ -174,6 +335,7 @@ fn find_node_at_range<'a>(
     root: tree_sitter::Node<'a>,
     _source: &str,
     range: &LineRange,
+    language: Language,
 ) -> Option<tree_sitter::Node<'a>> {
     let target_start = (range.start as usize).saturating_sub(1); // 0-based row
     let target_end = range.end as usize;
@@ -182,7 +344,8 @@ fn find_node_at_range<'a>(
     while let Some(node) = stack.pop() {
         let start_row = node.start_position().row;
         let end_row = node.end_position().row + 1; // make inclusive end 1-past
-        if start_row >= target_start && end_row == target_end {
+        let is_function = symbol_kind(&language, node.kind()) == Some(SymbolKind::Function);
+        if is_function && start_row >= target_start && end_row == target_end {
             return Some(node);
         }
         let mut cursor = node.walk();
@@ -213,6 +376,8 @@ fn collect_callees_rec(
         // the first named child (Python).
         let callee_node = node
             .child_by_field_name("function")
+            .or_else(|| node.child_by_field_name("method"))
+            .or_else(|| node.child_by_field_name("name"))
             .or_else(|| node.named_child(0));
 
         if let Some(cn) = callee_node {
@@ -236,7 +401,8 @@ fn collect_callees_rec(
 /// For field expressions / attribute access (`a.b`), returns the field name (`b`).
 fn extract_callee_name(node: tree_sitter::Node, source: &str) -> String {
     match node.kind() {
-        "identifier" | "field_identifier" => {
+        "identifier" | "field_identifier" | "simple_identifier" | "word" | "name"
+        | "value_name" | "id" | "constant" => {
             node.utf8_text(source.as_bytes()).unwrap_or("").to_string()
         }
         // Rust: `path::to::func(...)` (module-qualified calls, e.g.
@@ -254,7 +420,10 @@ fn extract_callee_name(node: tree_sitter::Node, source: &str) -> String {
             let name_node = node
                 .child_by_field_name("field")
                 .or_else(|| node.child_by_field_name("attribute"))
-                .or_else(|| node.child_by_field_name("property"));
+                .or_else(|| node.child_by_field_name("property"))
+                .or_else(|| node.child_by_field_name("name"))
+                .or_else(|| node.child_by_field_name("method"))
+                .or_else(|| node.child_by_field_name("suffix"));
             name_node
                 .and_then(|n| n.utf8_text(source.as_bytes()).ok())
                 .unwrap_or("")
@@ -264,13 +433,11 @@ fn extract_callee_name(node: tree_sitter::Node, source: &str) -> String {
 }
 
 pub fn parse_file(source: &str, language: Language) -> Result<Vec<ParsedSymbol>> {
+    if language == Language::Agda {
+        return agda::analyse(source, false).map(|(symbols, _)| symbols);
+    }
     let mut parser = tree_sitter::Parser::new();
-    let ts_lang = match language {
-        Language::Rust => tree_sitter_rust::language(),
-        Language::Python => tree_sitter_python::language(),
-        Language::JavaScript => tree_sitter_javascript::language(),
-        Language::TypeScript => tree_sitter_typescript::language_typescript(),
-    };
+    let ts_lang = language.grammar();
     parser.set_language(&ts_lang)?;
 
     let tree = parser
@@ -281,6 +448,18 @@ pub fn parse_file(source: &str, language: Language) -> Result<Vec<ParsedSymbol>>
     let mut symbols = Vec::new();
     extract_symbols(tree.root_node(), source, &lines, &language, &mut symbols);
     Ok(symbols)
+}
+
+pub(crate) fn analyse_file(
+    source: &str,
+    language: Language,
+) -> Result<(Vec<ParsedSymbol>, Vec<ParsedEdge>)> {
+    if language == Language::Agda {
+        return agda::analyse(source, true);
+    }
+    let symbols = parse_file(source, language)?;
+    let edges = extract_edge_candidates(&symbols, source, &language);
+    Ok((symbols, edges))
 }
 
 /// Walk upward from a symbol's code start over contiguous comment and
@@ -307,12 +486,16 @@ fn extend_over_leading_doc(lines: &[&str], code_start_row: usize, language: &Lan
                     || prev.starts_with('*')
             }
             Language::Python => prev.starts_with('#') || prev.starts_with('@'),
+            Language::Go => {
+                prev.starts_with("//") || prev.starts_with("/*") || prev.starts_with('*')
+            }
             Language::JavaScript | Language::TypeScript => {
                 prev.starts_with("//")
                     || prev.starts_with("/*")
                     || prev.starts_with('*')
                     || prev.starts_with('@')
             }
+            _ => false,
         };
         if is_doc_or_attr {
             start -= 1;
@@ -346,15 +529,36 @@ fn extract_symbol_name(kind: &SymbolKind, node: tree_sitter::Node, source: &str)
     }
 }
 
-fn extract_symbols(
-    node: tree_sitter::Node,
-    source: &str,
-    lines: &[&str],
-    language: &Language,
-    out: &mut Vec<ParsedSymbol>,
-) {
-    let kind = match (language, node.kind()) {
+fn symbol_kind(language: &Language, node_kind: &str) -> Option<SymbolKind> {
+    match (language, node_kind) {
         (Language::Rust, "function_item") => Some(SymbolKind::Function),
+        (Language::Go, "function_declaration" | "method_declaration") => Some(SymbolKind::Function),
+        (
+            Language::C | Language::Cpp | Language::Bash | Language::Php | Language::Scala,
+            "function_definition",
+        )
+        | (
+            Language::Java | Language::CSharp | Language::Php,
+            "method_declaration" | "constructor_declaration",
+        )
+        | (Language::Kotlin | Language::Swift | Language::Lua, "function_declaration")
+        | (Language::Ruby, "method" | "singleton_method")
+        | (Language::Lean, "definition" | "theorem")
+        | (
+            Language::Coq,
+            "definition_command" | "theorem_command" | "fixpoint_command" | "ltac_definition",
+        )
+        | (Language::OCaml, "let_binding")
+        | (Language::OCamlInterface, "value_specification")
+        | (Language::Haskell, "function" | "bind") => Some(SymbolKind::Function),
+        (Language::Cpp, "class_specifier" | "struct_specifier")
+        | (
+            Language::Java | Language::CSharp | Language::Kotlin | Language::Swift | Language::Php,
+            "class_declaration" | "interface_declaration",
+        )
+        | (Language::Ruby, "class")
+        | (Language::Scala, "class_definition" | "object_definition" | "trait_definition")
+        | (Language::Haskell, "class") => Some(SymbolKind::Class),
         (Language::Rust, "struct_item") | (Language::Rust, "impl_item") => Some(SymbolKind::Class),
         (Language::Rust, "mod_item") => Some(SymbolKind::Module),
         (Language::Rust, "use_declaration") => Some(SymbolKind::Import),
@@ -373,28 +577,103 @@ fn extract_symbols(
             Some(SymbolKind::Import)
         }
         _ => None,
-    };
+    }
+}
 
-    if let Some(k) = kind {
-        let name = extract_symbol_name(&k, node, source);
+fn extract_symbols(
+    node: tree_sitter::Node,
+    source: &str,
+    lines: &[&str],
+    language: &Language,
+    out: &mut Vec<ParsedSymbol>,
+) {
+    if let Some(k) = symbol_kind(language, node.kind()) {
+        let name = match (language, node.kind()) {
+            (Language::C | Language::Cpp, "function_definition") => {
+                declaration_name(node.child_by_field_name("declarator"), source)
+            }
+            (Language::OCaml, "let_binding") => node
+                .child_by_field_name("pattern")
+                .and_then(|n| first_name(n, source)),
+            (Language::OCamlInterface, "value_specification") => first_name(node, source),
+            (Language::Coq, "definition_command" | "theorem_command" | "fixpoint_command") => {
+                named_child_of_kind(node, "ident_decl").and_then(|n| first_name(n, source))
+            }
+            _ => Some(extract_symbol_name(&k, node, source)),
+        };
         let code_start_row = node.start_position().row;
         let start_row = extend_over_leading_doc(lines, code_start_row, language);
         let start_line = start_row as u32 + 1;
         let end_line = node.end_position().row as u32 + 1;
-        out.push(ParsedSymbol {
-            name,
-            kind: k,
-            range: LineRange {
-                start: start_line,
-                end: end_line,
-            },
-        });
+        if let Some(name) = name.filter(|name| {
+            name != "<anonymous>"
+                || matches!(
+                    language,
+                    Language::Rust | Language::Python | Language::JavaScript | Language::TypeScript
+                )
+        }) {
+            out.push(ParsedSymbol {
+                name,
+                kind: k,
+                range: LineRange {
+                    start: start_line,
+                    end: end_line,
+                },
+            });
+        }
     }
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         extract_symbols(child, source, lines, language, out);
     }
+}
+
+fn named_child_of_kind<'a>(
+    node: tree_sitter::Node<'a>,
+    kind: &str,
+) -> Option<tree_sitter::Node<'a>> {
+    let mut cursor = node.walk();
+    let found = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == kind);
+    found
+}
+
+fn first_name(node: tree_sitter::Node, source: &str) -> Option<String> {
+    first_name_text(node, source).map(str::to_owned)
+}
+
+fn first_name_text<'a>(node: tree_sitter::Node, source: &'a str) -> Option<&'a str> {
+    if matches!(
+        node.kind(),
+        "identifier" | "ident" | "id" | "qid" | "value_name" | "value_pattern" | "name"
+    ) {
+        return node.utf8_text(source.as_bytes()).ok();
+    }
+    let mut cursor = node.walk();
+    let found = node
+        .named_children(&mut cursor)
+        .find_map(|child| first_name_text(child, source));
+    found
+}
+
+fn declaration_name(mut node: Option<tree_sitter::Node>, source: &str) -> Option<String> {
+    while let Some(declaration) = node {
+        if matches!(
+            declaration.kind(),
+            "identifier" | "field_identifier" | "operator_name" | "destructor_name"
+        ) {
+            return declaration
+                .utf8_text(source.as_bytes())
+                .ok()
+                .map(str::to_owned);
+        }
+        node = declaration
+            .child_by_field_name("declarator")
+            .or_else(|| declaration.child_by_field_name("name"));
+    }
+    None
 }
 
 /// Split `s` into pieces of at most `max_bytes` bytes each, cutting only at
@@ -633,6 +912,82 @@ mod tests {
     #[test]
     fn detect_typescript_language() {
         assert_eq!(detect_language("baz.ts"), Some(Language::TypeScript));
+    }
+
+    #[test]
+    fn go_extracts_functions_methods_and_calls() {
+        let source = "package engine\n\n// wsSend emits a frame.\nfunc wsSend() {}\n\nfunc (r *Room) send() {\n    wsSend()\n    r.finish()\n}\n";
+        let language = detect_language("engine.go").unwrap();
+        let symbols = parse_file(source, language).unwrap();
+        let function = symbols.iter().find(|s| s.name == "wsSend").unwrap();
+        assert_eq!(function.range.start, 3);
+        let method = symbols.iter().find(|s| s.name == "send").unwrap();
+        let edges = extract_edge_candidates(&symbols, source, &language);
+        for callee in ["wsSend", "finish"] {
+            assert!(edges.iter().any(|edge| edge.from_range == method.range
+                && edge.relation == StructuralRelation::Calls
+                && edge.to_name == callee));
+        }
+    }
+
+    #[test]
+    fn expanded_languages_extract_named_declarations() {
+        let examples = [
+            ("sample.c", "int example(void) { return 1; }\n"),
+            ("sample.cpp", "int example() { return 1; }\n"),
+            (
+                "Sample.java",
+                "class Sample { int example() { return 1; } }\n",
+            ),
+            ("sample.py", "def example():\n    return 1\n"),
+            ("sample.sh", "example() { echo ok; }\n"),
+            (
+                "Sample.cs",
+                "class Sample { int example() { return 1; } }\n",
+            ),
+            ("sample.kt", "fun example(): Int = 1\n"),
+            ("sample.swift", "func example() -> Int { return 1 }\n"),
+            ("sample.rb", "def example\n  1\nend\n"),
+            ("sample.php", "<?php function example() { return 1; }\n"),
+            ("sample.scala", "object Sample { def example(): Int = 1 }\n"),
+            ("sample.lua", "function example() return 1 end\n"),
+            (
+                "Sample.agda",
+                "module Sample where\n\nexample : Set₁\nexample = Set\n",
+            ),
+            ("Sample.lean", "def exampleResult : Nat := 1\n"),
+            ("Sample.v", "Definition example : nat := 1.\n"),
+            ("sample.ml", "let example x = x + 1\n"),
+            ("sample.mli", "val example : int -> int\n"),
+            ("Sample.hs", "module Sample where\nexample x = x + 1\n"),
+        ];
+        for (file, source) in examples {
+            let language = detect_language(file).unwrap();
+            let symbols = parse_file(source, language).unwrap();
+            let expected = if language == Language::Lean {
+                "exampleResult"
+            } else {
+                "example"
+            };
+            assert!(
+                symbols.iter().any(|symbol| symbol.name == expected),
+                "{file}: {symbols:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn literate_agda_preserves_original_line() {
+        let source = "# Example\n\nignore = Set\n\n```agda\nmodule Sample where\nexample : Set₁\nexample = Set\n```\n";
+        let language = detect_language("Sample.lagda.md").unwrap();
+        let symbols = parse_file(source, language).unwrap();
+        assert!(!symbols.iter().any(|symbol| symbol.name == "ignore"));
+        assert!(
+            symbols.iter().any(|symbol| symbol.name == "example"
+                && symbol.range.start == 7
+                && symbol.range.end == 8),
+            "{symbols:?}"
+        );
     }
 
     #[test]

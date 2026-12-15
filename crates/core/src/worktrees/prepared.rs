@@ -12,7 +12,7 @@ use std::{
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
-type Candidates = HashMap<(String, Vec<u8>, i16, bool), Vec<(Uuid, String)>>;
+type Candidates = HashMap<(String, Vec<u8>, i16, bool, Option<String>), Vec<(Uuid, String)>>;
 const FILES_PER_COMMIT: usize = 32;
 
 pub(super) async fn prepare(
@@ -33,11 +33,11 @@ pub(super) async fn prepare(
     let mut candidates = Candidates::new();
     for row in tx.query(
         &format!("SELECT v.id,v.path,v.content_hash,v.tier,c.source,
-          COALESCE(v.structured, octet_length(c.source) <= 1048576) FROM {s}.file_versions v
+          COALESCE(v.structured, octet_length(c.source) <= 1048576), v.chunk_revision FROM {s}.file_versions v
           JOIN {s}.file_content_cache c ON c.file_version=v.id WHERE v.path=ANY($1) FOR KEY SHARE OF v"),
         &[&paths],
     ).await? {
-        candidates.entry((row.get(1), row.get(2), row.get(3), row.get(5)))
+        candidates.entry((row.get(1), row.get(2), row.get(3), row.get(5), row.get(6)))
             .or_default().push((row.get(0), row.get(4)));
     }
     let mut desired = BTreeMap::new();
@@ -54,6 +54,7 @@ pub(super) async fn prepare(
                     file.hash.clone(),
                     file.tier.as_i16(),
                     file.structured,
+                    file.chunk_revision().map(str::to_owned),
                 ))
                 .and_then(|matches| matches.iter().find(|(_, saved)| saved == source))
                 .map(|(version, _)| *version),
@@ -147,8 +148,9 @@ async fn prepare_file(
         &format!("SELECT v.id FROM {s}.file_versions v JOIN {s}.file_content_cache c ON c.file_version=v.id
           WHERE v.path=$1 AND v.content_hash=$2 AND v.tier=$3 AND c.source=$4
           AND COALESCE(v.structured, octet_length(c.source) <= 1048576)=$5
+          AND v.chunk_revision IS NOT DISTINCT FROM $6
           ORDER BY v.id LIMIT 1 FOR KEY SHARE OF v"),
-        &[&file.path, &file.hash, &file.tier.as_i16(), &source, &file.structured],
+        &[&file.path, &file.hash, &file.tier.as_i16(), &source, &file.structured, &file.chunk_revision()],
     ).await?;
     let version = if let Some(saved) = saved {
         saved.get(0)
@@ -164,9 +166,9 @@ async fn prepare_file(
         let version = Uuid::new_v4();
         tx.execute(
             &format!(
-                "INSERT INTO {s}.file_versions(id,path,content_hash,tier,structured) VALUES($1,$2,$3,$4,$5)"
+                "INSERT INTO {s}.file_versions(id,path,content_hash,tier,structured,chunk_revision) VALUES($1,$2,$3,$4,$5,$6)"
             ),
-            &[&version, &file.path, &file.hash, &file.tier.as_i16(), &file.structured],
+            &[&version, &file.path, &file.hash, &file.tier.as_i16(), &file.structured, &file.chunk_revision()],
         )
         .await?;
         tx.execute(

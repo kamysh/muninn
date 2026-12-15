@@ -1,6 +1,6 @@
 [package]
 name = "muninn-core"
-version = "1.4.1"
+version = "2.0.0"
 edition = "2021"
 
 [dependencies]
@@ -18,9 +18,26 @@ kryzhen = { workspace = true }
 include_dir = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-rust = { workspace = true }
+tree-sitter-go = { workspace = true }
 tree-sitter-python = { workspace = true }
 tree-sitter-javascript = { workspace = true }
 tree-sitter-typescript = { workspace = true }
+tree-sitter-c = { workspace = true }
+tree-sitter-cpp = { workspace = true }
+tree-sitter-java = { workspace = true }
+tree-sitter-bash = { workspace = true }
+tree-sitter-c-sharp = { workspace = true }
+tree-sitter-kotlin-ng = { workspace = true }
+tree-sitter-swift = { workspace = true }
+tree-sitter-ruby = { workspace = true }
+tree-sitter-php = { workspace = true }
+tree-sitter-scala = { workspace = true }
+tree-sitter-lua = { workspace = true }
+tree-sitter-agda = { workspace = true }
+tree-sitter-lean4 = { workspace = true }
+tree-sitter-rocq = { workspace = true }
+tree-sitter-ocaml = { workspace = true }
+tree-sitter-haskell = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 ignore = { workspace = true }

@@ -1,6 +1,6 @@
 //! First search of a linked checkout must register and publish it on demand.
 use super::{dispatch_tool, tools::SearchContext};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use muninn_core::{
     config::GlobalConfig,
     db,
@@ -55,6 +55,16 @@ fn git(path: &Path, args: &[&str]) -> Result<()> {
 #[tokio::test]
 #[ignore = "requires the guarded disposable PostgreSQL harness"]
 async fn first_structural_query_indexes_new_worktree() -> Result<()> {
+    verify_first_structural_query(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires the guarded disposable PostgreSQL harness"]
+async fn expanded_structural_search_uses_the_linked_checkout() -> Result<()> {
+    verify_first_structural_query(true).await
+}
+
+async fn verify_first_structural_query(expanded: bool) -> Result<()> {
     let config_path = std::env::var("MUNINN_PERSISTENCE_TEST_CONFIG")?;
     let target: Target = serde_json::from_slice(&fs::read(config_path)?)?;
     ensure!(
@@ -101,6 +111,61 @@ async fn first_structural_query_indexes_new_worktree() -> Result<()> {
     git(&main, &["config", "user.name", "Fixture"])?;
     git(&main, &["config", "user.email", "fixture@example.invalid"])?;
     fs::write(main.join("a.rs"), "fn alpha() { beta(); }\nfn beta() {}\n")?;
+    let samples = [
+        (
+            "services/engine-go/room.go",
+            "package engine\nfunc wsSend() {}\n",
+        ),
+        (
+            "services/engine-go/preflight_followup.go",
+            "package engine\nfunc followUp() { wsSend() }\n",
+        ),
+        (
+            "tools/speccheck/main.go",
+            "package main\nfunc parseModule() {}\nfunc main() { parseModule() }\n",
+        ),
+    ];
+    let yovico = std::env::var_os("MUNINN_GO_SAMPLE_CHECKOUT");
+    for (path, example) in samples.into_iter().filter(|_| expanded) {
+        let destination = main.join(path);
+        fs::create_dir_all(destination.parent().unwrap())?;
+        if let Some(root) = &yovico {
+            fs::copy(Path::new(root).join(path), destination)?;
+        } else {
+            fs::write(destination, example)?;
+        }
+    }
+    if expanded {
+        for (path, example) in [
+            ("KnowledgeReview/Preservation/Dispatcher/PublicationPointerFoundation.agda", "module Yovico.KnowledgeReview.Preservation.Dispatcher.PublicationPointerFoundation where\n\npointer-false-is-impossible : Set₁\npointer-false-is-impossible = Set\n"),
+            ("KnowledgeReview/Preservation/Dispatcher/PublicationReleaseNodes.agda", "module Yovico.KnowledgeReview.Preservation.Dispatcher.PublicationReleaseNodes where\n\nopen import Yovico.KnowledgeReview.Preservation.Dispatcher.PublicationPointerFoundation using (pointer-false-is-impossible)\n\nrelease = pointer-false-is-impossible\n"),
+            ("AccountLifecycle.agda", "module Yovico.AccountLifecycle where\n\nno-skip-active-to-deleted : Set₁\nno-skip-active-to-deleted = Set\n"),
+            ("AuthStateMachine.agda", "module Yovico.AuthStateMachine where\n\nregistrationStep : Bool → Set₁\nregistrationStep true = Set\nregistrationStep false = Set\n\nfinish-needs-explicit-name : registrationStep true\npending-cancelled-is-absent : registrationStep false\n"),
+            ("Meeting/Selection.agda", "open import Yovico.Account.Identity\nopen import Yovico.Persona.Identity\nmodule Yovico.Meeting.Selection where\n\nopen import Yovico.Equality\nopen import Yovico.Memory.ScalarEquality\nopen import Yovico.Obligations.CoordinatorResponse\nopen import Yovico.Predicates\nopen import Yovico.Types\n\ntrue≢false : Set₁\ntrue≢false = Set\n\nantiRepeat-noConsecutive x with x\n... | true = Set\n... | false = true≢false\n"),
+            ("Meeting/CoordinatorStep.agda", "module Yovico.Meeting.CoordinatorStep where\n\nopen import Yovico.Meeting.Selection\n"),
+            ("Account/Identity.agda", "module Yovico.Account.Identity where\n"),
+            ("Persona/Identity.agda", "module Yovico.Persona.Identity where\n"),
+            ("Equality.agda", "module Yovico.Equality where\n"),
+            ("Memory/ScalarEquality.agda", "module Yovico.Memory.ScalarEquality where\n"),
+            ("Obligations/CoordinatorResponse.agda", "module Yovico.Obligations.CoordinatorResponse where\n"),
+            ("Predicates.agda", "module Yovico.Predicates where\n"),
+            ("Types.agda", "module Yovico.Types where\n"),
+            ("LibraryIngestion.agda", "module Yovico.LibraryIngestion where\n\ntrue≢false : Set₁\ntrue≢false = Set\n\nnatMember-false-means-absent x\n  with x\n... | yes = true≢false\n\nuniqueNats-sound = Set\n\nstringMember-false-means-absent x\n  with x\n... | no = true≢false\n\nuniqueStrings-sound = Set\n"),
+        ] {
+            let path = Path::new("spec/Yovico").join(path);
+            let destination = main.join(&path);
+            fs::create_dir_all(destination.parent().unwrap())?;
+            if let Some(root) = &yovico {
+                fs::copy(Path::new(root).join(path), destination)?;
+            } else {
+                fs::write(destination, example)?;
+            }
+        }
+        fs::write(
+            main.join("build-script"),
+            "#!/usr/bin/env bash\n\nrun_build() { echo done; }\n",
+        )?;
+    }
     git(&main, &["add", "."])?;
     git(&main, &["commit", "-m", "base"])?;
     let repo = store::register_repo(&mut client, main.to_str().unwrap(), "fixture", 32).await?;
@@ -205,6 +270,289 @@ async fn first_structural_query_indexes_new_worktree() -> Result<()> {
         "relationship evidence must describe both endpoints in the linked checkout: {response}"
     );
     let resolved = worktrees::resolve(&context.client, &linked).await?.unwrap();
+    if expanded {
+        let mut index_client = db::connect(&context.config.database).await?;
+        let schema = store::repo_schema(repo.id);
+        let go_version = format!(
+            "SELECT v.id FROM {schema}.checkout_file_versions m
+            JOIN {schema}.file_versions v ON m.version=v.id
+            WHERE m.checkout=$1 AND v.path='services/engine-go/room.go'"
+        );
+        let original_go_version: Uuid = index_client
+            .query_one(&go_version, &[&resolved.checkout])
+            .await?
+            .get(0);
+        index_client
+            .execute(
+                &format!(
+                    "UPDATE {schema}.file_versions SET chunk_revision='muninn-2.0-tree-sitter-0.25-extractor-4' WHERE path LIKE '%.agda'"
+                ),
+                &[],
+            )
+            .await?;
+        index_client
+            .execute(
+                &format!(
+                    "UPDATE {schema}.checkout_structural_snapshots
+                SET analysis_revision=NULL, nodes='[]', edges='[]' WHERE checkout=$1"
+                ),
+                &[&resolved.checkout],
+            )
+            .await?;
+        worktrees::reconcile_family(
+            &mut index_client,
+            repo.id,
+            &main,
+            context.embedder.clone(),
+            16,
+            32,
+            &[],
+            &[],
+            |_, _, _| {},
+        )
+        .await?;
+        let rebuilt_go_version: Uuid = index_client
+            .query_one(&go_version, &[&resolved.checkout])
+            .await?
+            .get(0);
+        assert_eq!(rebuilt_go_version, original_go_version);
+        for (symbol, file) in [
+            ("wsSend", "services/engine-go/room.go"),
+            ("parseModule", "tools/speccheck/main.go"),
+        ] {
+            let definition = dispatch_tool(
+                &context,
+                "search_structural",
+                json!({"repo":linked,"symbol":symbol,"relation":"definition"}),
+            )
+            .await?;
+            let definitions = definition["symbols"]
+                .as_array()
+                .context("definition result")?;
+            assert_eq!(definitions.len(), 1, "{definition}");
+            assert_eq!(definitions[0]["name"], symbol);
+            assert_eq!(
+                definitions[0]["file_path"],
+                linked.join(file).to_str().unwrap()
+            );
+
+            let callers = dispatch_tool(
+                &context,
+                "search_structural",
+                json!({"repo":linked,"symbol":symbol,"relation":"callers"}),
+            )
+            .await?;
+            let candidates = callers["candidates"].as_array().context("caller result")?;
+            assert!(!candidates.is_empty(), "{symbol}: {callers}");
+            assert!(candidates
+                .iter()
+                .all(|edge| edge["target"] == definitions[0]));
+            if symbol == "wsSend" {
+                let peer = linked.join("services/engine-go/preflight_followup.go");
+                assert!(candidates
+                    .iter()
+                    .any(|edge| edge["source"]["file_path"] == peer.to_str().unwrap()));
+            }
+        }
+        for (symbol, file, matches) in [
+            (
+                "pointer-false-is-impossible",
+                "spec/Yovico/KnowledgeReview/Preservation/Dispatcher/PublicationPointerFoundation.agda",
+                1,
+            ),
+            ("run_build", "build-script", 1),
+        ] {
+            let result = dispatch_tool(
+                &context,
+                "search_structural",
+                json!({"repo":linked,"symbol":symbol,"relation":"definition"}),
+            )
+            .await?;
+            let symbols = result["symbols"].as_array().context("definition result")?;
+            assert_eq!(symbols.len(), matches, "{result}");
+            assert!(symbols.iter().all(|row| row["name"] == symbol
+                && row["file_path"] == linked.join(file).to_str().unwrap()));
+        }
+        for (symbol, relation, endpoint, expected) in [
+            (
+                "pointer-false-is-impossible",
+                "callers",
+                "source",
+                "PublicationReleaseNodes.agda",
+            ),
+            (
+                "registrationStep",
+                "callers",
+                "source",
+                "AuthStateMachine.agda",
+            ),
+            (
+                "Yovico.Meeting.Selection",
+                "imported_by",
+                "source",
+                "CoordinatorStep.agda",
+            ),
+            (
+                "Yovico.Meeting.CoordinatorStep",
+                "imports",
+                "target",
+                "Selection.agda",
+            ),
+            (
+                "no-skip-active-to-deleted",
+                "definition",
+                "",
+                "AccountLifecycle.agda",
+            ),
+        ] {
+            let result = dispatch_tool(
+                &context,
+                "search_structural",
+                json!({"repo":linked,"symbol":symbol,"relation":relation}),
+            )
+            .await?;
+            let found = if relation == "definition" {
+                result["symbols"].as_array().unwrap().iter().any(|row| {
+                    row["file_path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(expected))
+                })
+            } else {
+                result["candidates"].as_array().unwrap().iter().any(|row| {
+                    row[endpoint]["file_path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(expected))
+                        && (symbol != "registrationStep"
+                            || row[endpoint]["name"] == "finish-needs-explicit-name")
+                })
+            };
+            assert!(found, "{symbol} {relation}: {result}");
+        }
+        let registration = dispatch_tool(
+            &context,
+            "search_structural",
+            json!({"repo":linked,"symbol":"registrationStep","relation":"callers"}),
+        )
+        .await?;
+        let calls = registration["candidates"]
+            .as_array()
+            .context("registration callers")?;
+        let callers: std::collections::BTreeSet<_> = calls
+            .iter()
+            .filter_map(|edge| edge["source"]["name"].as_str())
+            .collect();
+        assert_eq!(calls.len(), 2, "{registration}");
+        assert_eq!(
+            callers,
+            ["finish-needs-explicit-name", "pending-cancelled-is-absent"].into()
+        );
+        assert_eq!(calls[0]["target"], calls[1]["target"]);
+
+        let contradictions = dispatch_tool(
+            &context,
+            "search_structural",
+            json!({"repo":linked,"symbol":"true≢false","relation":"callers"}),
+        )
+        .await?;
+        let calls = contradictions["candidates"]
+            .as_array()
+            .context("true≢false callers")?;
+        let ingestion_callers: std::collections::BTreeSet<_> = calls
+            .iter()
+            .filter(|edge| {
+                edge["source"]["file_path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/LibraryIngestion.agda"))
+            })
+            .filter_map(|edge| edge["source"]["name"].as_str())
+            .collect();
+        assert!(
+            ingestion_callers.contains("natMember-false-means-absent"),
+            "{ingestion_callers:?}"
+        );
+        assert!(
+            ingestion_callers.contains("stringMember-false-means-absent"),
+            "{ingestion_callers:?}"
+        );
+        assert!(!ingestion_callers.contains("with"), "{ingestion_callers:?}");
+        for symbol in ["uniqueNats-sound", "uniqueStrings-sound", "with"] {
+            let result = dispatch_tool(
+                &context,
+                "search_structural",
+                json!({"repo":linked,"symbol":symbol,"relation":"definition"}),
+            )
+            .await?;
+            let in_ingestion = result["symbols"]
+                .as_array()
+                .context("ingestion definitions")?
+                .iter()
+                .any(|row| {
+                    row["file_path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("/LibraryIngestion.agda"))
+                });
+            assert_eq!(in_ingestion, symbol != "with", "{symbol}: {result}");
+        }
+        assert!(
+            calls
+                .iter()
+                .any(|edge| edge["source"]["name"] == "antiRepeat-noConsecutive"),
+            "{contradictions}"
+        );
+        assert!(
+            calls.iter().all(|edge| !matches!(
+                edge["source"]["name"].as_str(),
+                Some("yes" | "true" | "false")
+            )),
+            "{contradictions}"
+        );
+        let truth = dispatch_tool(
+            &context,
+            "search_structural",
+            json!({"repo":linked,"symbol":"true≢false","relation":"definition"}),
+        )
+        .await?;
+        assert_eq!(
+            truth["symbols"]
+                .as_array()
+                .context("true≢false definitions")?
+                .iter()
+                .filter(|symbol| symbol["file_path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/Meeting/Selection.agda")))
+                .count(),
+            1,
+            "{truth}"
+        );
+
+        let imports = dispatch_tool(
+            &context,
+            "search_structural",
+            json!({"repo":linked,"symbol":"Yovico.Meeting.Selection","relation":"imports"}),
+        )
+        .await?;
+        let targets: std::collections::BTreeSet<_> = imports["candidates"]
+            .as_array()
+            .context("Selection imports")?
+            .iter()
+            .filter_map(|edge| edge["target"]["name"].as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "Yovico.Account.Identity",
+                "Yovico.Persona.Identity",
+                "Yovico.Equality",
+                "Yovico.Memory.ScalarEquality",
+                "Yovico.Obligations.CoordinatorResponse",
+                "Yovico.Predicates",
+                "Yovico.Types",
+            ]
+            .into(),
+            "{imports}"
+        );
+        return Ok(());
+    }
     let s = format!("\"{}\"", store::repo_schema(repo.id));
     let count: i64 = context
         .client

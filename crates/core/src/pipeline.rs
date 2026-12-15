@@ -1,7 +1,7 @@
 use crate::{
     embeddings::EmbeddingBackend,
     graph,
-    parser::{chunk_file, detect_language, extract_edges, parse_file},
+    parser::{chunk_file, extract_edges, parse_file, Language},
     store::{delete_file_chunks, upsert_chunk},
     types::{content_sha256, BatchOutcome, EmbeddingState, StructuralEdge, Tier},
 };
@@ -99,7 +99,7 @@ async fn index_file_unlocked(
     };
 
     let structured = source.len() as u64 <= limits.structural_bytes;
-    let language = detect_language(&file_path).filter(|_| structured);
+    let language = Language::detect_source(&file_path, &source).filter(|_| structured);
     let (chunks, symbols) = prepare_chunks(
         repo_id,
         file_path.clone(),
@@ -127,6 +127,11 @@ async fn index_file_unlocked(
     let mut node_inputs: Vec<graph::SymbolNodeInput> = Vec::new();
     for chunk in &chunks {
         if let Some(sym) = symbols.iter().find(|s| s.range.start == chunk.range.start) {
+            if language == Some(Language::Agda)
+                && range_to_chunk.contains_key(&(sym.range.start, sym.range.end))
+            {
+                continue;
+            }
             node_inputs.push(graph::SymbolNodeInput {
                 chunk_id: chunk.id,
                 name: sym.name.clone(),
@@ -237,7 +242,7 @@ pub(crate) fn prepare_text_chunks(
     tier: Tier,
     structured: bool,
 ) -> (Vec<crate::types::Chunk>, Vec<crate::parser::ParsedSymbol>) {
-    let language = detect_language(file_path).filter(|_| structured);
+    let language = Language::detect_source(file_path, source).filter(|_| structured);
     let symbols = match &language {
         Some(lang) => parse_file(source, *lang).unwrap_or_default(),
         None => vec![],
@@ -279,9 +284,6 @@ async fn backfill_one_file(
     structural_limit: u64,
 ) -> Result<()> {
     let file_path = file.to_string_lossy().to_string();
-    let Some(lang) = detect_language(&file_path) else {
-        return Ok(());
-    };
     let Ok(Some(bytes)) = read_within_limit(physical, structural_limit) else {
         return Ok(());
     };
@@ -289,6 +291,9 @@ async fn backfill_one_file(
         return Ok(());
     }
     let Ok(source) = String::from_utf8(bytes) else {
+        return Ok(());
+    };
+    let Some(lang) = Language::detect_source(&file_path, &source) else {
         return Ok(());
     };
     let symbols = parse_file(&source, lang).unwrap_or_default();
@@ -722,9 +727,9 @@ async fn index_directory(
 const BACKFILL_BATCH: i64 = 128;
 
 /// Drain one batch of the repo's Tier-2 embedding backlog: embed each UNIQUE
-/// pending content once (deduped by content_hash) and fan the vector out to all
-/// pending chunks sharing that hash. Returns the number of chunk rows updated.
-/// The daemon calls this repeatedly until it returns 0. Spec: Muninn.IndexFsm
+/// pending content once and fan the vector out to matching unlocked chunks.
+/// A zero update count ends this worker even if locked rows remain pending.
+/// The daemon checks for remaining work on its next tick. Spec: Muninn.IndexFsm
 /// .EmbedStep (Pending → Embedded; only ever advances pending chunks).
 pub async fn backfill_once(
     client: &mut Client,
