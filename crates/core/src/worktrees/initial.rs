@@ -36,6 +36,7 @@ fn selected_path(selection: &Selection, path: &Path) -> bool {
 /// include an ignored path, so leave ignored entries in the inventory.
 /// The working bytes establish identity, including filters and unstaged edits.
 pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
+    let cold = super::audit::Checkout::default();
     let (tracked, untracked) =
         tokio::try_join!(ls_files(root, "--stage"), ls_files(root, "--others"))?;
     let mut candidates = BTreeSet::new();
@@ -52,7 +53,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         if selected_path(selection, &path) {
             // The existing scanner traverses initialized submodules.
             if index_entry.starts_with(b"160000 ") {
-                return scan(root, selection).await;
+                return scan(&cold, root, selection).await;
             }
             candidates.insert(path);
         }
@@ -65,7 +66,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         if selected_path(selection, &path) {
             // Git reports a nested repository as one untracked directory.
             if entry.ends_with(b"/") {
-                return scan(root, selection).await;
+                return scan(&cold, root, selection).await;
             }
             candidates.insert(path);
         }
@@ -74,7 +75,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         .iter()
         .any(|path| super::symlinks::has_alias(root, path, true))
     {
-        return scan(root, selection).await;
+        return scan(&cold, root, selection).await;
     }
     let paths: Vec<_> = candidates
         .into_iter()
@@ -94,7 +95,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
     let mut scan = Scan::default();
     for (path, ignored) in paths.into_iter().zip(ignored) {
         if selection.classify_with_git(&path, false, ignored) != Decision::Drop {
-            if let Some(file) = observe_file(root, selection, &path, &mut scan)? {
+            if let Some(file) = observe_file(&cold, root, selection, &path, &mut scan)? {
                 scan.files.push(file);
             }
         }

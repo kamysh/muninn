@@ -294,6 +294,7 @@ async fn watch_family(
         })?;
     let mut watched = std::collections::HashSet::new();
     let mut changed: Option<Vec<PathBuf>> = None;
+    let mut cache = muninn_core::worktrees::AuditCache::default();
     let mut audit = AuditSchedule {
         next: tokio::time::Instant::now(),
     };
@@ -344,16 +345,13 @@ async fn watch_family(
         }
         let full_audit = changed.is_none();
         let result = if git_family {
-            muninn_core::worktrees::reconcile_changed_family(
+            muninn_core::worktrees::AuditCache::reconcile(
+                &mut cache,
                 &mut client,
                 repo_id,
                 &root,
-                Arc::clone(&embedder),
-                batch,
-                dimension,
                 &exclude,
                 &vendor,
-                |_, _, _| {},
                 changed.as_deref(),
             )
             .await

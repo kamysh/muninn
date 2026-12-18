@@ -1291,3 +1291,146 @@ pub(super) async fn verify(target: &Target, client: &mut Client, parent: &Path) 
     println!("Worktree runtime: shared versions, independent publication, Git suspension, rollback and removal verified");
     Ok(())
 }
+
+/// Exercise the watcher entry point without sending any filesystem events.
+#[cfg(unix)]
+pub(super) async fn verify_audits(
+    target: &Target,
+    client: &mut Client,
+    parent: &Path,
+) -> Result<()> {
+    let root = parent.join("audit-recovery");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-b", "main"])?;
+    let repo = store::register_repo(client, root.to_str().unwrap(), "audit-recovery", 32).await?;
+    target.record(repo.id)?;
+    let edited = root.join("edit.txt");
+    let replaced = root.join("replace.txt");
+    let large = root.join("large.txt");
+    let removed = root.join("delete.txt");
+    fs::write(&edited, "firstword")?;
+    fs::write(&replaced, "priorword")?;
+    fs::write(&removed, "deletedword")?;
+    fs::write(root.join("stable.txt"), "stableword")?;
+    fs::write(root.join("binary.txt"), b"binary\0data")?;
+    let over = 10 * 1024 * 1024 + 1;
+    fs::File::create(&large)?.set_len(over)?;
+    #[derive(Clone, Default)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Capture::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter("muninn_core::pipeline=trace,muninn_core::worktrees=warn")
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let mut watcher = worktrees::AuditCache::default();
+    let read = "reading selected file contents";
+    let warning = "selected file exceeds family byte limit";
+    let take = || String::from_utf8(std::mem::take(&mut *log.0.lock().unwrap())).unwrap();
+    macro_rules! audit {
+        () => {{
+            let (_, skips) = watcher
+                .reconcile(client, repo.id, &root, &[], &[], None)
+                .await?;
+            assert!(skips.is_empty(), "{skips:?}");
+            take()
+        }};
+    }
+    // Reject publication after the initial scan and its validation. Retrying
+    // must read again and report the first committed oversized transition.
+    let schema = store::repo_schema(repo.id);
+    db::run_repo_migrations(client, &schema).await?;
+    client.batch_execute(&format!(
+        "ALTER TABLE {schema}.checkouts ADD CONSTRAINT reject_oversized CHECK (cardinality(oversized_paths)=0)"
+    )).await?;
+    let failed = watcher
+        .reconcile(client, repo.id, &root, &[], &[], None)
+        .await;
+    let attempt = take();
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(
+        attempt.contains(read) && !attempt.contains(warning),
+        "{attempt}"
+    );
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE {schema}.checkouts DROP CONSTRAINT reject_oversized"
+        ))
+        .await?;
+    let cold = audit!();
+    assert!(cold.contains(read), "{cold}");
+    assert_eq!(cold.matches(warning).count(), 1, "{cold}");
+    for _ in 0..3 {
+        let warm = audit!();
+        assert!(!warm.contains(read) && !warm.contains(warning), "{warm}");
+    }
+    let checkout = worktrees::resolve(client, &root).await?.unwrap();
+    assert!(!found(client, &checkout, "firstword").await?.is_empty());
+    let (_, skips) = watcher
+        .reconcile(
+            client,
+            repo.id,
+            &root,
+            &[],
+            &[],
+            Some(&[edited.clone(), large.clone()]),
+        )
+        .await?;
+    assert!(skips.is_empty(), "{skips:?}");
+    let repeated = take();
+    assert!(
+        !repeated.contains(read) && !repeated.contains(warning),
+        "{repeated}"
+    );
+    let modified = edited.metadata()?.modified()?;
+    fs::write(&edited, "otherword")?;
+    fs::File::open(&edited)?.set_modified(modified)?;
+    assert_eq!(edited.metadata()?.modified()?, modified);
+    let tmp = root.join("replacement");
+    fs::write(&tmp, "afterword")?;
+    fs::File::open(&tmp)?.set_modified(replaced.metadata()?.modified()?)?;
+    fs::rename(tmp, &replaced)?;
+    fs::remove_file(&removed)?;
+    fs::write(root.join("added.txt"), "createdword")?;
+    let changed = audit!();
+    assert!(
+        changed.contains(read) && !changed.contains(warning),
+        "{changed}"
+    );
+    assert!(
+        !changed.contains("stable.txt") && !changed.contains("binary.txt"),
+        "{changed}"
+    );
+    for term in ["otherword", "afterword", "createdword", "stableword"] {
+        assert!(!found(client, &checkout, term).await?.is_empty(), "{term}");
+    }
+    for term in ["firstword", "priorword", "deletedword"] {
+        assert!(found(client, &checkout, term).await?.is_empty(), "{term}");
+    }
+    fs::write(&large, "smallword")?;
+    assert!(!audit!().contains(warning));
+    assert!(!found(client, &checkout, "smallword").await?.is_empty());
+    fs::File::create(&large)?.set_len(over)?;
+    assert_eq!(audit!().matches(warning).count(), 1);
+    assert!(found(client, &checkout, "smallword").await?.is_empty());
+    watcher = worktrees::AuditCache::default();
+    let restarted = audit!();
+    assert!(
+        restarted.contains(read) && !restarted.contains(warning),
+        "{restarted}"
+    );
+    store::delete_repo(client, repo.id).await?;
+    println!("Warm audits, missed events and oversized notification transitions verified");
+    Ok(())
+}

@@ -758,6 +758,8 @@ async fn family_persistence() -> Result<()> {
     registration_verification(&target, &mut client, fixtures.path()).await?;
     worktree_runtime::verify(&target, &mut client, fixtures.path()).await?;
     policy_runtime::verify(&target, &mut client, fixtures.path()).await?;
+    #[cfg(unix)]
+    worktree_runtime::verify_audits(&target, &mut client, fixtures.path()).await?;
     Ok(())
 }
 
