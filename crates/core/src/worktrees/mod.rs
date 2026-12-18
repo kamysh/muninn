@@ -17,6 +17,8 @@ use std::{
 use tokio_postgres::{types::Json, Client, Transaction};
 use uuid::Uuid;
 
+mod audit;
+pub use audit::AuditCache;
 mod initial;
 mod prepared;
 mod search;
@@ -293,19 +295,52 @@ pub async fn reconcile_changed_family(
     client: &mut Client,
     family: Uuid,
     root: &Path,
-    embedder: Arc<dyn EmbeddingBackend>,
-    batch_size: usize,
-    dimension: usize,
+    _embedder: Arc<dyn EmbeddingBackend>,
+    _batch_size: usize,
+    _dimension: usize,
     exclude: &[String],
     vendor: &[String],
     progress: impl Fn(usize, usize, &Path),
     changed: Option<&[PathBuf]>,
 ) -> Result<(BatchOutcome, Vec<SkipRecord>)> {
     reconcile_family_targets(
-        client, family, root, embedder, batch_size, dimension, exclude, vendor, progress, changed,
+        client,
+        family,
+        root,
+        exclude,
+        vendor,
+        progress,
+        changed,
         None,
+        &mut AuditCache::default(),
     )
     .await
+}
+
+impl AuditCache {
+    /// Reconcile using the last successful observations of this family watcher.
+    pub async fn reconcile(
+        &mut self,
+        client: &mut Client,
+        family: Uuid,
+        root: &Path,
+        exclude: &[String],
+        vendor: &[String],
+        changed: Option<&[PathBuf]>,
+    ) -> Result<(BatchOutcome, Vec<SkipRecord>)> {
+        reconcile_family_targets(
+            client,
+            family,
+            root,
+            exclude,
+            vendor,
+            |_, _, _| {},
+            changed,
+            None,
+            self,
+        )
+        .await
+    }
 }
 
 /// Initialize only the requested checkout. Search uses this path instead of
@@ -316,9 +351,9 @@ pub async fn reconcile_requested_checkout(
     family: Uuid,
     root: &Path,
     requested: &Path,
-    embedder: Arc<dyn EmbeddingBackend>,
-    batch_size: usize,
-    dimension: usize,
+    _embedder: Arc<dyn EmbeddingBackend>,
+    _batch_size: usize,
+    _dimension: usize,
     exclude: &[String],
     vendor: &[String],
 ) -> Result<()> {
@@ -329,14 +364,12 @@ pub async fn reconcile_requested_checkout(
         client,
         family,
         root,
-        embedder,
-        batch_size,
-        dimension,
         exclude,
         vendor,
         |_, _, _| {},
         None,
         Some(requested),
+        &mut AuditCache::default(),
     )
     .await?;
     if let Some(skip) = skips.into_iter().find(|skip| skip.path == requested) {
@@ -355,14 +388,12 @@ async fn reconcile_family_targets(
     client: &mut Client,
     family: Uuid,
     root: &Path,
-    _embedder: Arc<dyn EmbeddingBackend>,
-    _batch_size: usize,
-    _dimension: usize,
     exclude: &[String],
     vendor: &[String],
     progress: impl Fn(usize, usize, &Path),
     changed: Option<&[PathBuf]>,
     requested: Option<&Path>,
+    cache: &mut AuditCache,
 ) -> Result<(BatchOutcome, Vec<SkipRecord>)> {
     ensure_checkout_schema(client, family).await?;
     if let Some(identity) = crate::family_store::get_family(client, family)
@@ -630,6 +661,9 @@ async fn reconcile_family_targets(
     let mut skips = Vec::new();
     let mut completed = 0;
     let mut attempted = 0;
+    cache
+        .checkouts
+        .retain(|id, _| targets.iter().any(|(_, t, _)| t.checkout == *id));
     for (initialized, target, git) in targets {
         if requested.is_some_and(|path| path != target.root) {
             continue;
@@ -647,6 +681,7 @@ async fn reconcile_family_targets(
         }
         attempted += 1;
         match reconcile_checkout(
+            cache.checkouts.entry(target.checkout).or_default(),
             client,
             &target,
             &git,
@@ -717,6 +752,7 @@ impl SourceFile {
 
 #[derive(Default)]
 struct Scan {
+    stamps: HashMap<String, audit::Stamp>,
     files: Vec<SourceFile>,
     unreadable: BTreeSet<String>,
     oversized: BTreeSet<String>,
@@ -733,7 +769,11 @@ fn io_path(error: &ignore::Error) -> Option<&Path> {
     }
 }
 
-async fn scan(root: &Path, selection: &crate::family_policy::runtime::Selection) -> Result<Scan> {
+async fn scan(
+    cache: &audit::Checkout,
+    root: &Path,
+    selection: &crate::family_policy::runtime::Selection,
+) -> Result<Scan> {
     let walker = selection.walker(root);
     let mut paths = Vec::new();
     let mut scan = Scan::default();
@@ -790,7 +830,7 @@ async fn scan(root: &Path, selection: &crate::family_policy::runtime::Selection)
         if selection.classify_with_git(rel, false, ignored) == pipeline::Decision::Drop {
             continue;
         }
-        if let Some(file) = observe_file(root, selection, rel, &mut scan)? {
+        if let Some(file) = observe_file(cache, root, selection, rel, &mut scan)? {
             scan.files.push(file);
         }
     }
@@ -799,6 +839,7 @@ async fn scan(root: &Path, selection: &crate::family_policy::runtime::Selection)
 }
 
 fn observe_file(
+    cache: &audit::Checkout,
     root: &Path,
     selection: &crate::family_policy::runtime::Selection,
     path: &Path,
@@ -806,7 +847,7 @@ fn observe_file(
 ) -> Result<Option<SourceFile>> {
     let key = path.to_str().context("indexed file path is not UTF-8")?;
     scan.oversized.remove(key);
-    match scan_changed_file(root, selection, path, &mut scan.oversized) {
+    match scan_changed_file(cache, root, selection, path, scan) {
         Err(error) if error.downcast_ref::<std::io::Error>().is_some() => {
             scan.unreadable.insert(key.to_owned());
             tracing::warn!(checkout=%root.display(), path=%path.display(), %error, "file remains pending");
@@ -897,10 +938,11 @@ fn changed_paths(
 
 // Apply the same selection and admission rules as a full scan to one event.
 fn scan_changed_file(
+    cache: &audit::Checkout,
     root: &Path,
     selection: &crate::family_policy::runtime::Selection,
     relative: &Path,
-    oversized: &mut BTreeSet<String>,
+    scan: &mut Scan,
 ) -> Result<Option<SourceFile>> {
     for ancestor in relative
         .ancestors()
@@ -927,31 +969,44 @@ fn scan_changed_file(
         return Ok(None);
     }
     let limits = selection.limits();
+    let key = relative
+        .to_str()
+        .context("indexed file path is not UTF-8")?;
+    if metadata.len() > limits.selected_bytes {
+        scan.oversized.insert(key.to_owned());
+        return Ok(None);
+    }
+    let stamp = audit::Stamp::new(&metadata, decision, limits);
+    if let Some(stamp) = stamp {
+        if let Some(hit) = cache.lookup(key, stamp) {
+            scan.stamps.insert(key.to_owned(), stamp);
+            return Ok(hit);
+        }
+    }
     let bytes = match pipeline::read_within_limit(&path, limits.selected_bytes) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let Some(bytes) = bytes else {
-        oversized.insert(
-            relative
-                .to_str()
-                .context("oversized path is not UTF-8")?
-                .to_owned(),
-        );
-        tracing::warn!(checkout=%root.display(), path=%relative.display(), limit=limits.selected_bytes,
-            "selected file exceeds family byte limit; raise the limit, exclude the path, or reduce the file");
+        scan.oversized.insert(key.to_owned());
         return Ok(None);
     };
+    if let Some(stamp) = stamp {
+        ensure!(
+            audit::Stamp::new(&std::fs::metadata(&path)?, decision, limits) == Some(stamp),
+            "file changed while reading {}",
+            relative.display()
+        );
+        scan.stamps.insert(key.to_owned(), stamp);
+    }
     if bytes.contains(&0) {
         return Ok(None);
     }
     let Ok(source) = String::from_utf8(bytes) else {
         return Ok(None);
     };
-    let path = relative
-        .to_str()
-        .context("indexed file path is not UTF-8")?;
+    let path = key;
     Ok(Some(SourceFile {
         path: path.to_owned(),
         language: parser::Language::detect_source(path, &source),
@@ -999,6 +1054,7 @@ async fn manifest(
 
 #[allow(clippy::too_many_arguments)]
 async fn reconcile_checkout(
+    cache: &mut audit::Checkout,
     client: &mut Client,
     target: &Target,
     git: &GitCheckout,
@@ -1009,7 +1065,9 @@ async fn reconcile_checkout(
     events: Option<&[PathBuf]>,
 ) -> Result<()> {
     loop {
-        if reconcile_checkout_pass(
+        // Keep the full scan and publication future off the caller's stack.
+        if Box::pin(reconcile_checkout_pass(
+            cache,
             client,
             target,
             git,
@@ -1018,7 +1076,7 @@ async fn reconcile_checkout(
             progress,
             refresh_graph,
             events,
-        )
+        ))
         .await?
         {
             return Ok(());
@@ -1028,6 +1086,7 @@ async fn reconcile_checkout(
 
 #[allow(clippy::too_many_arguments)]
 async fn reconcile_checkout_pass(
+    cache: &mut audit::Checkout,
     client: &mut Client,
     target: &Target,
     git: &GitCheckout,
@@ -1096,6 +1155,7 @@ async fn reconcile_checkout_pass(
     } else {
         BTreeMap::new()
     };
+    cache.validate(&previous, refresh_graph || !analysis_current);
     let candidates = if analysis_current
         && row.get::<_, Option<String>>(5).as_deref() == Some(stamp.as_str())
         && !row.get::<_, bool>(6)
@@ -1135,7 +1195,8 @@ async fn reconcile_checkout_pass(
         }
     }
     tx.commit().await?;
-    let observed = if let Some(paths) = candidates.filter(|_| inherited.len() == previous.len()) {
+    let mut observed = if let Some(paths) = candidates.filter(|_| inherited.len() == previous.len())
+    {
         let mut observations = Scan {
             oversized: row.get::<_, Vec<String>>(8).into_iter().collect(),
             ..Scan::default()
@@ -1152,7 +1213,7 @@ async fn reconcile_checkout_pass(
                     observations.oversized.remove(&key);
                     None
                 } else {
-                    observe_file(&target.root, &selection, &path, &mut observations)?
+                    observe_file(cache, &target.root, &selection, &path, &mut observations)?
                 };
             inherited.remove(&key);
             if let Some(value) = &file {
@@ -1166,7 +1227,7 @@ async fn reconcile_checkout_pass(
     } else if initial_linked {
         initial::read(&target.root, &selection).await?
     } else {
-        scan(&target.root, &selection).await?
+        scan(cache, &target.root, &selection).await?
     };
     let files = &observed.files;
     let scanned = started.elapsed();
@@ -1209,15 +1270,13 @@ async fn reconcile_checkout_pass(
     if current.get::<_, i64>(0) != generation {
         return Ok(false);
     }
+    let old_oversized: BTreeSet<String> = current.get::<_, Vec<String>>(5).into_iter().collect();
     let view_changed = structural.is_some()
         || !current
             .get::<_, Vec<String>>(4)
             .iter()
             .eq(observed.unreadable.iter())
-        || !current
-            .get::<_, Vec<String>>(5)
-            .iter()
-            .eq(observed.oversized.iter());
+        || old_oversized != observed.oversized;
     // Revalidate the checkout before taking the policy row lock.
     // Prepared file versions survive a stale observation or interrupted commit.
     if let Some(changes) = fast_changes.as_ref().filter(|_| view_changed) {
@@ -1229,7 +1288,7 @@ async fn reconcile_checkout_pass(
                 if selection.classify_with_git(path, false, ignored) == pipeline::Decision::Drop {
                     None
                 } else {
-                    observe_file(&target.root, &selection, path, &mut checked)?
+                    observe_file(cache, &target.root, &selection, path, &mut checked)?
                 };
             ensure!(
                 match (before, &after) {
@@ -1255,7 +1314,7 @@ async fn reconcile_checkout_pass(
             return Ok(false);
         }
     } else if view_changed {
-        let after = scan(&target.root, &selection).await?;
+        let after = scan(cache, &target.root, &selection).await?;
         ensure!(
             same_scan(&observed, &after),
             "files changed during indexing; retaining previous index"
@@ -1323,10 +1382,15 @@ async fn reconcile_checkout_pass(
     crate::maintenance::complete(&tx, target.family, target.checkout, maintenance_generation)
         .await?;
     tx.commit().await?;
+    for path in observed.oversized.difference(&old_oversized) {
+        tracing::warn!(checkout=%target.root.display(), %path, limit=selection.limits().selected_bytes,
+            "selected file exceeds family byte limit; raise the limit, exclude the path, or reduce the file");
+    }
+    cache.publish(&mut observed, &desired, fast_changes.as_deref());
     if !initialized || started.elapsed().as_secs() >= 5 {
         tracing::info!(
             checkout = %target.root.display(),
-            files = files.len(),
+            files = observed.files.len(),
             scan_ms = scanned.as_millis() as u64,
             versions_ms = (versioned - scanned).as_millis() as u64,
             graph_ms = (graphed - versioned).as_millis() as u64,

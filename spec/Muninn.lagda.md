@@ -50,6 +50,7 @@ import Muninn.IncrementalStructure
 import Muninn.IncrementalPublication
 import Muninn.IncrementalWorktree
 import Muninn.IncrementalEventual
+import Muninn.AuditReuse
 import Muninn.IndexWorkControl
 import Muninn.FairScheduling
 import Muninn.StatusReport

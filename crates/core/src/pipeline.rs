@@ -20,6 +20,7 @@ pub(crate) fn read_within_limit(path: &Path, limit: u64) -> std::io::Result<Opti
         return Ok(None);
     }
     let mut bytes = Vec::new();
+    tracing::trace!(path = %path.display(), "reading selected file contents");
     std::fs::File::open(path)?
         .take(limit + 1)
         .read_to_end(&mut bytes)?;
