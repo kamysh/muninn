@@ -90,7 +90,7 @@ def request_methods(ts):
             methods[name] = ts[body_start:i]
     if not fallback:
         raise ValueError('missing request-method fallback')
-    check('MCP transport methods', ['initialize', 'tools/list', 'tools/call'], list(methods))
+    check('MCP transport methods', ['initialize', 'ping', 'server/discover', 'tools/list', 'tools/call'], list(methods))
     calls = methods['tools/call']
     if sum(calls[j:j+2] == ['dispatch_tool', '('] for j in range(len(calls)-1)) != 1:
         raise ValueError('tools/call must reach exactly one direct tool dispatcher')
@@ -110,6 +110,13 @@ def advertised(ts):
     if len(branches) != 1:
         raise ValueError('expected one literal tools/list branch')
     branch_start = branches[0] + 2
+    branch_end = end(ts, branch_start)
+    if sum(ts[i:i+3] == ['catalog', '(', ')'] for i in range(branch_start, branch_end)) != 1:
+        raise ValueError('tools/list must use the shared catalog')
+    definitions = [i for i in range(len(ts)-1) if ts[i:i+2] == ['fn', 'catalog']]
+    if len(definitions) != 1:
+        raise ValueError('expected one shared catalog')
+    branch_start = ts.index('{', definitions[0])
     branch_end = end(ts, branch_start)
     matches = [i for i in range(branch_start, branch_end - 2) if ts[i:i+3] == ['"tools"', ':', '[']]
     if len(matches) != 1:

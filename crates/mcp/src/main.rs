@@ -1,4 +1,6 @@
 mod admin;
+mod protocol;
+use protocol::{success, Wire};
 mod requests;
 mod tools;
 
@@ -47,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let mut reconnect_timer = tokio::time::interval(Duration::from_secs(1));
     let mut requests = tokio::task::JoinSet::new();
     let mut input_closed = false;
+    let mut session = protocol::Session::default();
 
     while !input_closed || !requests.is_empty() {
         let line = tokio::select! {
@@ -78,14 +81,8 @@ async fn main() -> anyhow::Result<()> {
             continue;
         };
 
-        let request: serde_json::Value = match serde_json::from_str(line.trim()) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-
-        let is_notification = request.get("id").is_none();
-        let method = request.get("method").and_then(|v| v.as_str()).unwrap_or("");
-        if method == "tools/call" && ctx.as_ref().is_none_or(|c| c.client.is_closed()) {
+        let frame = session.parse(&line);
+        if frame.needs_database() && ctx.as_ref().is_none_or(|c| c.client.is_closed()) {
             match connect_context(&cfg, Arc::clone(&embedder), embedding_dim).await {
                 Ok(connected) => ctx = Some(Arc::new(connected)),
                 Err(error) => {
@@ -95,10 +92,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         let request_context = ctx.clone();
-        requests.spawn(async move {
-            let response = handle_request(request_context.as_deref(), &request).await;
-            (!is_notification).then_some(response)
-        });
+        requests.spawn(async move { frame.respond(request_context.as_deref()).await });
     }
 
     Ok(())
@@ -130,32 +124,13 @@ async fn connect_context(
     })
 }
 
-async fn handle_request(ctx: Option<&SearchContext>, req: &serde_json::Value) -> serde_json::Value {
-    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
-    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = req
-        .get("params")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-
-    match method {
-        "initialize" => serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "muninn", "version": env!("CARGO_PKG_VERSION") }
-            }
-        }),
-        "tools/list" => {
+fn catalog() -> &'static serde_json::Value {
+    static CATALOG: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(||{
             let walk_suffix = "Supply 'repo' (absolute checkout/directory path) or 'cwd' (a directory inside it); 'repo' takes precedence. Git worktrees resolve through Git and registered families; directory roots through database registration. A first search can register and index a new linked worktree when its family already permits indexing. Subsequent searches use that checkout's last completed index; incomplete Git operations retain it.";
             let cwd_desc = "Directory inside the target checkout or registered directory. Used when 'repo' is absent; no configuration marker is needed.";
             let operation_desc = "Caller-generated UUID. Supply it before a search if you need to resume it after disconnecting.";
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
+        serde_json::json!({
                     "tools": [
                         {
                             "name": "search_hybrid",
@@ -465,8 +440,27 @@ async fn handle_request(ctx: Option<&SearchContext>, req: &serde_json::Value) ->
                             }
                         },
                     ]
-                }
-            })
+        })
+    })
+}
+
+async fn handle_request(
+    ctx: Option<&SearchContext>,
+    req: &serde_json::Value,
+    wire: Wire,
+) -> serde_json::Value {
+    let id = &req["id"];
+    let method = req["method"].as_str().expect("admitted request");
+    let params = &req["params"];
+    match method {
+        "initialize" => {
+            let Wire::Legacy(version)=wire else {unreachable!()};
+            success(id,serde_json::json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"muninn","version":env!("CARGO_PKG_VERSION")}}))
+        }
+        "ping" => success(id,serde_json::json!({})),
+        "server/discover" => wire.result(id,serde_json::json!({"capabilities":{"tools":{}},"supportedVersions":protocol::VERSIONS,"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"muninn","version":env!("CARGO_PKG_VERSION")}}}),true),
+        "tools/list" => {
+            wire.result(id,catalog().clone(),true)
         }
         "tools/call" => {
             let Some(ctx) = ctx else {
@@ -506,22 +500,14 @@ async fn handle_request(ctx: Option<&SearchContext>, req: &serde_json::Value) ->
                             tracing::warn!(error = %e, "failed to record mcp usage");
                         }
                     }
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "content": [{ "type": "text", "text": content.to_string() }] }
-                    })
+                    wire.result(id,serde_json::json!({"content":[{"type":"text","text":content.to_string()}]}),false)
                 }
                 Err(e) => {
                     tracing::warn!(tool = tool_name, error = %e, "tool call failed");
                     if ctx.client.is_closed() {
                         return serde_json::json!({"jsonrpc":"2.0", "id":id, "error": {"code":-32603, "message":"Database connection lost. Muninn will reconnect automatically. Retry with the original arguments or call continue_request with the supplied operation_id."}});
                     }
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32603, "message": e.to_string() }
-                    })
+                    wire.failure(id,&e.to_string(),e.is::<serde_json::Error>())
                 }
             }
         }

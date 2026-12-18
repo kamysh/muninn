@@ -89,6 +89,33 @@ try:
         assert reply["id"] == 1 and "error" not in reply, reply
         return query in json.dumps(reply).lower()
     assert search("reconnectsentinel")
+    # Each legacy negotiation owns its stream. Modern calls can go straight
+    # to the tool without a discovery round trip.
+    for version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"):
+        frames = []
+        params = {"name": "search_fulltext", "arguments": {"repo": str(repo), "query": "reconnectsentinel"}}
+        if version == "2026-07-28":
+            params["_meta"] = {"io.modelcontextprotocol/protocolVersion": version,
+                               "io.modelcontextprotocol/clientCapabilities": {}}
+        else:
+            frames.extend([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": version, "capabilities": {},
+                            "clientInfo": {"name": "fixture", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            ])
+        frames.append({"jsonrpc": "2.0", "id": "search", "method": "tools/call", "params": params})
+        result = subprocess.run([str(root / "target/debug/muninn-mcp")],
+                                input="".join(json.dumps(f) + "\n" for f in frames),
+                                text=True, stdout=subprocess.PIPE, stderr=mcp_log, check=True, timeout=30)
+        replies = {r["id"]: r for r in map(json.loads, result.stdout.splitlines())}
+        body = replies["search"]["result"]
+        assert not body.get("isError") and "reconnectsentinel" in body["content"][0]["text"].lower()
+        if version == "2026-07-28":
+            assert body["resultType"] == "complete"
+        else:
+            assert replies[1]["result"]["protocolVersion"] == version and "resultType" not in body
+        print("Search passed", version, flush=True)
     # Wait until the restarted watcher is attached before changing the file.
     eventually(lambda: bool(pids("muninn-index-watcher")), "watcher connection")
     time.sleep(1)
