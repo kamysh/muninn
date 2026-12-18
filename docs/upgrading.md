@@ -4,6 +4,15 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.0.1 watcher fixes
+
+Upgrade all three binaries together and restart the watcher. The first Git
+checkout scan rebuilds its in-memory cache. Subsequent five-minute audits
+still check for missed changes and reuse unchanged file observations on Unix.
+An oversized file stays visible in status and triggers a warning only when
+it enters the published oversized set. Upgrading from 2.0.0 requires no
+database migration or manual reindex.
+
 ## Muninn 2.0.0 structural search
 
 Upgrade all three binaries together. Existing Git checkouts pick up the new

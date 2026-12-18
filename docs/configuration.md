@@ -1,4 +1,4 @@
-# Configuration reference — 1.2.4
+# Configuration reference — 2.0.1
 
 ## Two scopes
 
