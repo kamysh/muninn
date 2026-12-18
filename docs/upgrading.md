@@ -4,6 +4,15 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.1.0 stdio compatibility
+
+Replace all three binaries and reconnect each MCP client to launch a new
+server process. The [stdio protocol](../spec/Muninn/McpProtocol.lagda.md)
+supports the four handshake revisions from 2024-11-05 through 2025-11-25
+and the per-request 2026-07-28 revision, including server discovery.
+Existing direct scripts can still call tools on a fresh connection.
+The transport change requires no database migration or reindex.
+
 ## Muninn 2.0.1 watcher fixes
 
 Upgrade all three binaries together and restart the watcher. The first Git

@@ -258,7 +258,7 @@
       "status": "mapped",
       "realization": "mcp_usage",
       "sites": [
-        "crates/mcp/src/main.rs:672"
+        "crates/mcp/src/main.rs:658"
       ]
     },
     "logFile": {
@@ -941,7 +941,7 @@
     },
     {
       "file": "crates/mcp/src/main.rs",
-      "line": 672,
+      "line": 658,
       "table": "mcp_usage"
     }
   ]
