@@ -130,7 +130,7 @@ data Cause : Set where
   unreadable unsupported operationInGit offline denied : Cause
 
 data Load : Set where
-  idle incremental rebuilding : Load
+  idle serving incremental rebuilding : Load
 
 data Temperature : Set where
   first reused competing : Temperature
@@ -291,7 +291,7 @@ record Trace : Set where
     audit : Time → Checkout → Bool
     failedPublication : Time → Checkout → Bool
     work : Time → Checkout → Item → Work
-    peakBytes : Time → ℕ
+    peakBytes watcherBytes : Time → ℕ
 
 open Reference
 open Trace
@@ -627,8 +627,9 @@ noEmptyApproximation {l} {e} {h} law t q r issued answered v snapshot m =
 ## M4. Changes must reach readers
 
 A missing event must not postpone a rename forever. Even an endless stream
-of unrelated events cannot reset the audit clock. Every enabled interval of
-five minutes needs a real completed inventory observation. Give publication
+of unrelated events cannot reset the audit clock. Convergence requires a completed inventory observation in finite time
+while a checkout stays runnable. Release qualification additionally
+requires one in each uninterrupted five-minute interval. Give publication
 a separate processing allowance after discovery. Require the new view at
 **every** sufficiently late stable instant. Merely publishing it for a single
 instant would allow a later regression. Time here is a monotonic millisecond
@@ -647,6 +648,16 @@ Stable : Reference → Checkout → Time → Time → Set
 Stable e c a b = During a b λ u →
   Running e c u × (revision e u c ≡ revision e a c)
 
+-- Every stable interval that lasts long enough has a finite audit and
+-- a published revision. The witness can vary by checkout and start time.
+record Convergence (e : Reference) (h : Trace) : Set where
+  field
+    observe : ∀ a c → Σ Time λ b → (a ≤ b) ×
+      (During a b (Running e c) → Σ Time λ u → (a ≤ u) × (u ≤ b) × (audit h u c ≡ true))
+    publish : ∀ a c → Σ Time λ b → (a ≤ b) ×
+      (∀ u → b ≤ u → Stable e c a u →
+        published (view h u c) ≡ just (revision e u c))
+
 record Freshness (l : Limits) (e : Reference) (h : Trace) : Set where
   field
     observes : ∀ a c → During a (a + 300000) (Running e c) →
@@ -662,8 +673,8 @@ Use the same registered family for authorization and query resolution.
 A crash during a replacement must leave the durable snapshot intact.
 After a restart the watcher owes every missing artifact, even if no new
 change arrives. An unreadable file cannot excuse leaving a readable one
-pending. A continuously healthy but idle scheduler is a failing execution
-when the deadline passes. There is no assumption of scheduler fairness.
+pending. A worker that never repairs a continuously accessible item fails
+recovery. One that repairs it late still fails the release timing check. There is no assumption of scheduler fairness.
 
 ```agda
 mayChange : Reference → Trace → Time → Checkout → Bool
@@ -679,10 +690,10 @@ record Recovery (l : Limits) (e : Reference) (h : Trace) : Set where
     retains : ∀ t c v → published (view h t c) ≡ just v →
       enabled e (suc t) c ≡ true →
       Σ Revision λ w → published (view h (suc t) c) ≡ just w
-    repairs : ∀ a b c i → a + 300000 + build l + repair l ≤ b →
-      Stable e c a b → needed e c (revision e b c) i ≡ true →
-      During a b (λ u → obstacle e u c i ≡ nothing) →
-      item (view h b c) i ≡ ready
+    repairs : ∀ a c → Σ Time λ b → (a ≤ b) ×
+      (∀ u i → b ≤ u → Stable e c a u → needed e c (revision e u c) i ≡ true →
+       During a u (λ x → obstacle e x c i ≡ nothing) →
+       item (view h u c) i ≡ ready)
 ```
 
 ## M6. Pay for changes, then become quiet
@@ -696,17 +707,12 @@ as an external change. Charge work to its actual input, including work
 rolled back before publication. Count a warning as a duplicate if the same
 condition has not cleared since the last warning.
 
-Measure the simultaneous resident footprint across the watcher, clients and
+For release qualification measure the simultaneous resident footprint across the watcher, clients and
 encoder workers for the workload. Include transient peaks between samples.
 Select the load class from the external workload and independently observed
 outstanding work. A busy loop cannot promote an idle checkout to rebuilding.
 
 ```agda
-footprint : Limits → Load → ℕ
-footprint l idle = idleBytes l
-footprint l incremental = incrementalBytes l
-footprint l rebuilding = rebuildBytes l
-
 record Economy (l : Limits) (e : Reference) (h : Trace) : Set where
   field
     reuse : ∀ t c i → item (view h t c) i ≡ ready →
@@ -715,7 +721,7 @@ record Economy (l : Limits) (e : Reference) (h : Trace) : Set where
       (Work.embeddings (work h t c i) ≡ 0) ×
       (Work.publications (work h t c i) ≡ 0)
     quiet : ∀ t c i → Work.duplicateWarnings (work h t c i) ≡ 0
-    memory : ∀ t → peakBytes h t ≤ footprint l (demand e t)
+
 ```
 
 ## M7. Measure the whole request
@@ -732,7 +738,7 @@ removal cancels it by its hard deadline. Count from arrival through delivery on 
 [search clock](SearchClock.lagda.md). A verified external outage pauses
 that clock and leaves the saved request intact. Restart, lock waits and
 other internal delays are charged. No second admission is required. A fast provider call is insufficient
-if the request waited behind a long indexing job. A hard bound includes
+if the request waited behind a long indexing job. The release ceiling includes
 cold starts and searches competing with recovery. Separate fixed cohorts
 measure warm median and p95 by counting on-time replies. For 20 requests
 at least 19 must meet the p95 deadline. A missing reply contributes zero
@@ -775,7 +781,7 @@ as a commit.
 
 If a removal happens after the deadline it cannot excuse a missed reply.
 For example, an unanswered two-second request followed by removal at
-three seconds still violates the specification. While a result is pending
+three seconds still fails the release check. While a result is pending
 the original request must survive every earlier tick, including downtime.
 
 ```agda
@@ -870,6 +876,11 @@ module Latency (l : Limits) (e : Reference) (h : Trace) where
   ... | false = cong suc (partition rows)
   ... | true rewrite +-suc (measured rows) (cancellations rows) = cong suc (partition rows)
 
+-- A deadline is never permission to abandon work. The durable
+-- retention and removal laws apply independently at every earlier tick.
+Survives : Trace → Time → Query → Set
+Survives h t q = ∀ u → t ≤ u → expired h u (ticket q) ≡ false
+
 record Responsive (l : Limits) (e : Reference) (h : Trace) : Set where
   field
     admission : ∀ t → Admission e h t
@@ -877,14 +888,9 @@ record Responsive (l : Limits) (e : Reference) (h : Trace) : Set where
     removal : Removal e h
     queued : ∀ t q → arrives e h t q → ∀ u → t ≤ u → expired h u (ticket q) ≡ false →
       (∀ r → Responded h t q r → u < returned r) → held h u (ticket q) ≡ just (t , q)
-    delivers : ∀ t q → arrives e h t q → Due l e h t q → Σ Reply λ r →
-      Responded h t q r × (t ≤ readAt r) × (readAt r ≤ returned r) ×
-      (activeTime e (returned r) ≤ activeTime e (submitted q) + deadline l (temperature e t q))
-    representative : ∀ k t q → (t , q) ∈ cohortRows e h k →
-      (arrives e h t q) × (temperature e t q ≡ reused) ×
-      Complete e h t (selected q)
-    p50Pass : ∀ k → 50 * Latency.measured l e h (cohortRows e h k) ≤ 100 * onTime e h (median l) (cohortRows e h k)
-    p95Pass : ∀ k → 95 * Latency.measured l e h (cohortRows e h k) ≤ 100 * onTime e h (p95 l) (cohortRows e h k)
+    delivers : ∀ t q → arrives e h t q → Survives h t q → Σ Reply λ r →
+      Responded h t q r × (t ≤ readAt r) × (readAt r ≤ returned r)
+
 ```
 
 ## M8. Tell the caller what was searched
@@ -892,15 +898,19 @@ record Responsive (l : Limits) (e : Reference) (h : Trace) : Set where
 A complete answer with no matches is useful evidence. An empty answer
 before the first publication is not. Compare both search replies and status
 reports with the independent observation at their read point. If the first read has no published view, return indexing status with the
-original ticket by the request deadline. Retain the query and locator
+original ticket. Release timing includes delivery of this status. Retain the query and locator
 through every intervening tick. After publication the accepted request
-resumes directly and owes a real page within the competing-search allowance.
+resumes directly and owes a real page. Time that page separately against
+the competing-search allowance.
 A reconnect can retrieve that page by ticket. A new admission could
 incorrectly turn previously accepted work into a busy refusal. The report
 here is logical evidence. A bounded wire summary must be derived from it,
 without serializing an entire repository to every client. A complete claim
 requires a current snapshot, every required artifact ready and no blocker.
 Hiding healthy service behind a permanent degraded flag is also incorrect.
+A removal after delivery can invalidate the ticket but cannot erase the
+obligation to justify the earlier page. Check every observed completion
+independently of whether the ticket survives forever.
 
 ```agda
 Healthy : Reference → Trace → Time → Checkout → Set
@@ -925,6 +935,12 @@ record Resumption (l : Limits) (e : Reference) (h : Trace) : Set where
       (delivery a ≡ indexing (ticket q)) × (delivery r ≡ results) ×
       (returned a ≤ readAt r) × (readAt r ≤ returned r) ×
       Σ Revision λ w → published (view h (readAt r) (selected q)) ≡ just w
+    deliveredPage : ∀ t q a r → arrives e h t q → Responded h t q a →
+      completed h (ticket q) ≡ just r →
+      (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
+      Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
+        Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
+        (∀ x → x ∈ hits r → allowed e (readAt r) (selected q) w x ≡ true)
     preserve : ∀ t q a → arrives e h t q → Responded h t q a →
       delivery a ≡ indexing (ticket q) → ∀ u → returned a ≤ u → expired h u (ticket q) ≡ false →
       (∀ r → completed h (ticket q) ≡ just r → u < returned r) →
@@ -932,9 +948,9 @@ record Resumption (l : Limits) (e : Reference) (h : Trace) : Set where
     resume : ∀ t q a → arrives e h t q → Responded h t q a →
       delivery a ≡ indexing (ticket q) → ∀ u v → returned a ≤ u →
       published (view h u (selected q)) ≡ just v →
-      LiveThrough e h u q (concurrent l) → Σ Reply λ r → (completed h (ticket q) ≡ just r) ×
+      Survives h u q → Σ Reply λ r → (completed h (ticket q) ≡ just r) ×
         (returned a ≤ readAt r) × (readAt r ≤ returned r) ×
-        (activeTime e (returned r) ≤ activeTime e u + concurrent l) × (delivery r ≡ results) ×
+        (delivery r ≡ results) ×
         (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
         Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
           Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
@@ -959,7 +975,7 @@ user, background, control and local editor actions. A request may span
 many observations. No operation owns an exemption from another operation's
 guarantees. For example, cleanup may remove an unreferenced file version,
 but it must preserve a reader's pinned version and stay within the same
-resource budget. Even an observation without a dispatch incurs obligations.
+accounting rules. Even an observation without a dispatch incurs obligations.
 
 The table identifies the additional evidence each owner must produce in
 the lower-level refinement. The common obligation below quantifies over
@@ -982,25 +998,85 @@ record Purpose (l : Limits) (e : Reference) (h : Trace) : Set where
     m1 : Isolation e h
     m2 : Indexing e h
     m3 : Retrieval l e h
-    m4 : Freshness l e h
+    m4 : Convergence e h
     m5 : Recovery l e h
     m6 : Economy l e h
     m7 : Responsive l e h
     m8 : Honest e h
     continuation : Resumption l e h
 
--- The two deadlines compose even if every filesystem notification was lost.
+```
+
+## Coverage without a stopwatch
+
+Consider a missed rename that also invalidates embeddings. Publication
+alone would expose a new filename with missing vectors. Repair alone
+could leave an obsolete revision visible. Take the later of the two
+finite completion times. Every stable observation from then on must be
+complete if all required inputs stayed accessible. This consequence of
+M4 and M5 holds even for a machine that misses every release target.
+
+```agda
+open import Data.Nat using (_⊔_)
+open import Data.Nat.Properties using (m≤m⊔n; m≤n⊔m; ≤-trans)
+
+eventualCoverage : ∀ {l e h} → Purpose l e h → ∀ a c →
+  Σ Time λ b → (a ≤ b) × (∀ u → b ≤ u → Stable e c a u →
+    (∀ i → needed e c (revision e u c) i ≡ true →
+      During a u (λ x → obstacle e x c i ≡ nothing)) → Complete e h u c)
+eventualCoverage goals a c
+  with Convergence.publish (Purpose.m4 goals) a c | Recovery.repairs (Purpose.m5 goals) a c
+... | p , ap , installed | r , ar , repaired =
+  (p ⊔ r) , ≤-trans ap (m≤m⊔n p r) , λ u later stable clear →
+    installed u (≤-trans (m≤m⊔n p r) later) stable ,
+    λ i need → repaired u i (≤-trans (m≤n⊔m p r) later) stable need (clear i need)
+```
+
+## Release evidence and failed attempts
+
+Correct operation permits a 2,100 ms commit followed by delivery. The
+release check counts the time from submission and rejects that run. A
+missing answer and a late answer both fail unless removal terminated the
+unanswered request by its cutoff. Reconnecting never changes the original
+clock. A continuation has a separate bound from publication. Requiring it
+for every visible publication includes the first one.
+
+During repair, a caller can see a truthful partial snapshot. Requiring all
+artifacts to be ready for admission to the latency sample would discard
+precisely the calls that exercise recovery. M2, M3 and M8 still apply to
+every returned page. Coverage after stabilization has a separate deadline.
+
+```agda
+record Performance (l : Limits) (e : Reference) (h : Trace) : Set where
+  field
+    freshness : Freshness l e h
+    repairs : ∀ a b c i → a + 300000 + build l + repair l ≤ b →
+      Stable e c a b → needed e c (revision e b c) i ≡ true →
+      During a b (λ u → obstacle e u c i ≡ nothing) →
+      item (view h b c) i ≡ ready
+    initial : ∀ t q → arrives e h t q → Due l e h t q → Σ Reply λ r →
+      Responded h t q r × (t ≤ readAt r) × (readAt r ≤ returned r) ×
+      (activeTime e (returned r) ≤ activeTime e (submitted q) + deadline l (temperature e t q))
+    continuationDue : ∀ t q a → arrives e h t q → Responded h t q a →
+      delivery a ≡ indexing (ticket q) → ∀ u v → returned a ≤ u →
+      published (view h u (selected q)) ≡ just v →
+      LiveThrough e h u q (concurrent l) → Σ Reply λ r →
+        completed h (ticket q) ≡ just r × (activeTime e (returned r) ≤ activeTime e u + concurrent l)
+    p50Pass : ∀ k → 50 * Latency.measured l e h (cohortRows e h k) ≤ 100 * onTime e h (median l) (cohortRows e h k)
+    p95Pass : ∀ k → 95 * Latency.measured l e h (cohortRows e h k) ≤ 100 * onTime e h (p95 l) (cohortRows e h k)
+
+-- The two measured deadlines compose even if every notification was lost.
 open import Data.Nat.Properties using (m≤m+n; ≤-trans)
 
-settledCoverage : ∀ {l e h} → Purpose l e h → ∀ a b c →
+settledCoverage : ∀ {l e h} → Performance l e h → ∀ a b c →
   a + 300000 + build l + repair l ≤ b → Stable e c a b →
   (∀ i → needed e c (revision e b c) i ≡ true →
     During a b (λ u → obstacle e u c i ≡ nothing)) →
   Complete e h b c
 settledCoverage {l} purpose a b c elapsed stable clear =
-  Freshness.publishes (Purpose.m4 purpose) a b c
+  Freshness.publishes (Performance.freshness purpose) a b c
     (≤-trans (m≤m+n _ (repair l)) elapsed) stable ,
-  λ i required → Recovery.repairs (Purpose.m5 purpose) a b c i
+  λ i required → Performance.repairs purpose a b c i
     elapsed stable required (clear i required)
 
 -- Every actual request, including a background retry, must preserve

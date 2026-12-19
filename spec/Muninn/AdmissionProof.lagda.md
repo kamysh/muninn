@@ -41,16 +41,16 @@ module Check (e : P.Reference) (h : P.Trace) (l : P.Limits) where
   ...   | fault , evidence with trans (sym noFault) evidence
   ...     | ()
 
-  bound : ∀ t q → P.Responsive l e h → P.arrives e h t q → P.Due l e h t q →
+  bound : ∀ t q → P.Performance l e h → P.arrives e h t q → P.Due l e h t q →
     activeTime t ≤ activeTime (submitted q) + P.deadline l (temperature t q)
-  bound t q service issued due with P.Responsive.delivers service t q issued due
+  bound t q service issued due with P.Performance.initial service t q issued due
   ... | r , sent , started , ended , timely = ≤-trans (Time.monotone (≤-trans started ended)) timely
 
   missed : ∀ t q → q ∈ P.Gate.accepted (P.reservations e h t) →
     rejectedSave t q ≡ nothing → P.Due l e h t q →
     activeTime (submitted q) + P.deadline l (temperature t q) < activeTime t →
-    P.Purpose l e h → ⊥
-  missed t q seat noFault due late goals = ≤⇒≯ (bound t q service
+    P.Purpose l e h → P.Performance l e h → ⊥
+  missed t q seat noFault due late goals perf = ≤⇒≯ (bound t q perf
     (required t q (P.Responsive.admission service t) seat noFault) due) late
     where service = P.Purpose.m7 goals
 ```
@@ -103,4 +103,44 @@ not belong to any warm benchmark cohort.
     with activeTime (P.Reply.returned r) ≤? limitAt t q
   ... | no _ = refl
   ... | yes ok = ⊥-elim (≤⇒≯ (≤-trans (Time.monotone later) ok) overdue)
+```
+
+## Count misses without changing ticket ownership
+
+Keep three outcomes. A cancelled ticket has a removal receipt by the
+cutoff and no delivered answer. It is reported separately. An on-time
+answer is a success. Every other admission is a miss. In particular,
+posting a late result must leave that miss visible, even when the client
+reads the saved result later. Compute the outcome from observations.
+A worker cannot set its own success flag.
+
+```agda
+  data Outcome : Set where
+    onSchedule removedByCutoff missedBudget : Outcome
+
+  outcome : P.Time → P.Query → Outcome
+  outcome t q with passes t q
+  ... | false = missedBudget
+  ... | true with Latency.cancelled t q
+  ...   | true = removedByCutoff
+  ...   | false = onSchedule
+
+  failed : ∀ t q → passes t q ≡ false → outcome t q ≡ missedBudget
+  failed t q bad rewrite bad = refl
+
+  rejected : ∀ t q → outcome t q ≡ missedBudget → passes t q ≡ true → ⊥
+  rejected t q miss ok with passes t q
+  ... | false = impossible ok
+    where
+    impossible : false ≡ true → ⊥
+    impossible ()
+  ... | true with Latency.cancelled t q
+  ...   | true = impossible miss
+    where
+    impossible : removedByCutoff ≡ missedBudget → ⊥
+    impossible ()
+  ...   | false = impossible miss
+    where
+    impossible : onSchedule ≡ missedBudget → ⊥
+    impossible ()
 ```

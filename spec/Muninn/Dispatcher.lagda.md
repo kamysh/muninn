@@ -314,7 +314,8 @@ uses the same ticket and must also have a real completion.
 A system must account for **every** path before any operation can dispatch.
 Checking only histories annotated as successful would make a dropped
 response invisible. The theorem also covers a permanently idle driver.
-If a stable source needs repair that driver must meet the same deadline.
+If a stable source needs repair, permanent inactivity fails convergence.
+Finite but slow progress is evaluated separately on the release workload.
 
 ```agda
   Emits : History → P.Time → P.Query → P.Reply → Set₁
@@ -348,7 +349,7 @@ If a stable source needs repair that driver must meet the same deadline.
 
   delivered : ∀ {limits} → Certified limits →
     ∀ path → Raw path → ∀ t q → P.arrives e (trace path) t q →
-    P.Due limits e (trace path) t q → Σ P.Reply λ r → Emits path t q r
+    P.Survives (trace path) t q → Σ P.Reply λ r → Emits path t q r
   delivered cert path raw t q issued live
     with P.Responsive.delivers (P.Purpose.m7 (everyExecution cert path raw)) t q issued live
   ... | r , received , _ = r , Certified.original cert path raw t q r received
@@ -359,15 +360,13 @@ If a stable source needs repair that driver must meet the same deadline.
     P.Reply.delivery a ≡ P.indexing (P.Query.ticket q) →
     ∀ u v → P.Reply.returned a Data.Nat.≤ u →
     P.View.published (readView (path u) (P.Query.selected q)) ≡ just v →
-    P.LiveThrough e (trace path) u q (P.Limits.concurrent limits) →
-    Σ P.Reply λ r → Emits path t q r ×
-      (P.Reference.activeTime e (P.Reply.returned r) Data.Nat.≤
-       P.Reference.activeTime e u Data.Nat.+ P.Limits.concurrent limits)
+    P.Survives (trace path) u q →
+    Σ P.Reply λ r → Emits path t q r
   resumedDelivery cert path raw t q a issued received waiting u v later ready live
     with P.Resumption.resume (P.Purpose.continuation (everyExecution cert path raw))
       t q a issued received waiting u v later ready live
-  ... | r , saved , _ , _ , due , result , _ =
-    r , Certified.resumed cert path raw t q r (a , received , waiting , saved , result) , due
+  ... | r , saved , _ , _ , result , _ =
+    r , Certified.resumed cert path raw t q r (a , received , waiting , saved , result)
 
   data Dispatched (limits : P.Limits) (path : History) (t : P.Time) :
                   Catalog.Request → Set₁ where
@@ -407,15 +406,20 @@ this condition.
   record Release (limits : P.Limits) : Set₁ where
     field
       accepted : Certified limits
-      measured : Σ History λ path → Raw path × Targets.Measurements e (trace path)
-      demonstrates : ∀ mode → Σ History λ path →
-        Raw path × P.Witness e (trace path) mode
+      path : History
+      raw : Raw path
+      measured : Targets.Qualification limits e (trace path)
+      demonstrates : ∀ mode → P.Witness e (trace path) mode
+
+    performance : P.Performance limits e (trace path)
+    performance = Targets.Qualification.performance measured
+      (S.Execution.clients (Certified.account accepted path raw))
 
   witnessed : ∀ {l} → Release l → ∀ mode → Σ History λ path →
     Raw path × P.Purpose l e (trace path) × P.Witness e (trace path) mode
-  witnessed release mode with Release.demonstrates release mode
-  ... | path , raw , demo =
-    path , raw , everyExecution (Release.accepted release) path raw , demo
+  witnessed release mode = Release.path release , Release.raw release ,
+    everyExecution (Release.accepted release) _ (Release.raw release) ,
+    Release.demonstrates release mode
 ```
 
 ## A committed removal wins over every outstanding search

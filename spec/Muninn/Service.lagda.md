@@ -68,7 +68,7 @@ cells f = record
 
 ## Audit, publish and finish the missing work
 
-Inspect the history backwards at the five-minute mark. A completed scan
+For release qualification inspect the history backwards at the five-minute mark. A completed scan
 or an external interruption must have occurred in the interval. Silence is
 neither. A scan incurs a publication deadline and a later item deadline.
 Each debt follows its original observation. New notifications do not move
@@ -162,24 +162,76 @@ record Storage (e : Reference) (h : Trace) : Set where
     content : ∀ t c v → published (view h t c) ≡ just v →
       ∀ i → Cell (obstacle e t c i) (needed e c v i) (item (view h t c) i)
 
-module Durable {l e h} (s : Schedule l e h) (db : Storage e h) where
+```
+
+## Progress when an audit runs late
+
+For each starting tick find a finite checkpoint. For each checkpoint give
+a finite delay to publication and to repair. These witnesses may differ
+between checkouts and between successive edits. A machine which never
+audits cannot supply the first witness. A machine which repeatedly
+publishes and loses the result cannot supply the second one. The fixed
+schedule above is checked independently for release.
+
+```agda
+record Worker (e : Reference) (h : Trace) : Set where
+  field
+    scan : ∀ a c → Σ Time λ u → (a ≤ u) × (Running e c u → audit h u c ≡ true)
+    installBy : ∀ u c → Σ Time λ delay → ∀ b → audit h u c ≡ true →
+      u + delay ≤ b → Stable e c u b → published (view h b c) ≡ just (revision e u c)
+    repairBy : ∀ u c → Σ Time λ delay → ∀ b i → audit h u c ≡ true →
+      u + delay ≤ b → Stable e c u b → needed e c (revision e u c) i ≡ true →
+      During u b (λ x → obstacle e x c i ≡ nothing) → item (view h b c) i ≡ ready
+
+module Durable {e h} (s : Worker e h) (db : Storage e h) where
   open Storage db
-  recovery : Recovery l e h
+  open Worker s
+
+  observe : ∀ a c → Σ Time λ b → (a ≤ b) ×
+    (During a b (Running e c) → Σ Time λ u → (a ≤ u) × (u ≤ b) × (audit h u c ≡ true))
+  observe a c with scan a c
+  ... | u , au , tick = u , au , λ healthy → u , au , ≤-refl , tick (healthy u au ≤-refl)
+
+  publish : ∀ a c → Σ Time λ b → (a ≤ b) ×
+    (∀ t → b ≤ t → Stable e c a t → published (view h t c) ≡ just (revision e t c))
+  publish a c with scan a c
+  ... | u , au , tick with installBy u c
+  ...   | d , installAt = u + d , ≤-trans au (m≤m+n u d) , λ t due stable →
+    let ut = ≤-trans (m≤m+n u d) due
+        rest = suffix {e} {c} stable au ut
+    in trans (installAt t (tick (proj₁ (stable u au ut))) due rest)
+         (cong just (sym (proj₂ (rest t ut ≤-refl))))
+
+  convergence : Convergence e h
+  convergence = record { observe = observe ; publish = publish }
+
+  repairAll : ∀ a c → Σ Time λ b → (a ≤ b) ×
+    (∀ t i → b ≤ t → Stable e c a t → needed e c (revision e t c) i ≡ true →
+     During a t (λ x → obstacle e x c i ≡ nothing) → item (view h t c) i ≡ ready)
+  repairAll a c with scan a c
+  ... | u , au , tick with repairBy u c
+  ...   | d , finishAt = u + d , ≤-trans au (m≤m+n u d) , λ t i due stable required clear →
+    let ut = ≤-trans (m≤m+n u d) due
+        rest = suffix {e} {c} stable au ut
+    in finishAt t i (tick (proj₁ (stable u au ut))) due rest
+        (subst (λ v → needed e c v i ≡ true) (proj₂ (rest t ut ≤-refl)) required)
+        (λ x ux → clear x (≤-trans au ux))
+
+  recovery : ∀ {l} → Recovery l e h
   recovery = record
     { frame = λ t c p → outside (subst (λ x → Move _ x _ _ _) p (step t c))
     ; rollback = λ t c f → failed (subst (λ x → Move _ (mayChange e h t c) x _ _) f (step t c))
     ; retains = λ t c v prev a → survives (subst (λ x → Move _ (mayChange e h t c) _ x _) a (step t c)) prev
     ; origin = λ t c v prev → let u , early , source = captured t c in u , early , source v prev
-    ; repairs = Progress.repairs s }
+    ; repairs = repairAll }
 ```
 
 ## Account before scheduling
 
 An unchanged ready input cannot receive an expensive work order. Count every
 attempt, even a failed one. A warning may be emitted on entering a condition,
-never on repeated observation of that condition. Charge live memory against
-the independently fixed workload limit. The reserve belongs to the whole
-process group, so splitting one encoder into many processes cannot increase it.
+never on repeated observation of that condition. The release workload accounts for
+resident memory separately, so exceeding a cap cannot excuse repeated work.
 
 ```agda
 data Order : State → Bool → Work → Set where
@@ -198,26 +250,17 @@ quiet : ∀ {s d w} → Order s d w → Work.duplicateWarnings w ≡ 0
 quiet reuse = refl
 quiet (schedule _ _ _ _) = refl
 
-record Budget (cost cap : ℕ) : Set where
-  field
-    reserved : ℕ
-    charged : cost ≤ reserved
-    admitted : reserved ≤ cap
-
-within : ∀ {x y} → Budget x y → x ≤ y
-within b = ≤-trans (Budget.charged b) (Budget.admitted b)
-
 record Meter (l : Limits) (e : Reference) (h : Trace) : Set where
   field
     orders : ∀ t c i → Order (item (view h t c) i) (changedInput e t c i) (work h t c i)
-    resident : ∀ t → Budget (peakBytes h t) (footprint l (demand e t))
+
 
 economy : ∀ {l e h} → Meter l e h → Economy l e h
 economy m = record
   { reuse = λ t c i r d → saved (subst (λ x → Order ready x _) d
       (subst (λ x → Order x _ _) r (Meter.orders m t c i)))
   ; quiet = λ t c i → quiet (Meter.orders m t c i)
-  ; memory = λ t → within (Meter.resident m t) }
+  }
 ```
 
 ## Read once, then construct the response
@@ -310,8 +353,9 @@ record Packet (l : Limits) (e : Reference) (h : Trace) (t : Time) (q : Query) : 
 
 A prepared packet without an observed reply is insufficient. Match the
 whole packet to the actual response at the original arrival. A reconnect
-does not restart the clock. Reserve enough on-time responses for each
-independently selected cohort. The hard ceiling also applies outside it.
+does not restart the clock. Check each observed packet, even if a
+later removal cancels the ticket. The release check uses these same replies
+for individual deadlines and for the independently selected cohorts.
 
 ```agda
 record Readers (l : Limits) (e : Reference) (h : Trace) : Set where
@@ -326,8 +370,8 @@ record Readers (l : Limits) (e : Reference) (h : Trace) : Set where
       expired h (returned a) (ticket q) ≡ false
     retainInitial : ∀ t q → arrives e h t q → ∀ u → t ≤ u → expired h u (ticket q) ≡ false →
       (∀ r → Responded h t q r → u Data.Nat.< returned r) → held h u (ticket q) ≡ just (t , q)
-    serve : ∀ t q → arrives e h t q → (Due l e h t q ⊎ (Σ Reply λ r → Responded h t q r)) → Σ (Packet l e h t q) λ packet →
-      (answer h t q ≡ just (Packet.encode packet)) × Budget (activeTime e (Packet.end packet)) (activeTime e (submitted q) + deadline l (temperature e t q))
+    serve : ∀ t q → arrives e h t q → (Survives h t q ⊎ (Σ Reply λ r → Responded h t q r)) → Σ (Packet l e h t q) λ packet →
+      answer h t q ≡ just (Packet.encode packet)
     completedPacket : ∀ t q a r → arrives e h t q → Responded h t q a →
       completed h (ticket q) ≡ just r →
       (delivery a ≡ indexing (ticket q)) ×
@@ -340,16 +384,11 @@ record Readers (l : Limits) (e : Reference) (h : Trace) : Set where
     continued : ∀ t q a → arrives e h t q → Responded h t q a →
       delivery a ≡ indexing (ticket q) → ∀ u v → returned a ≤ u →
       published (view h u (selected q)) ≡ just v →
-      LiveThrough e h u q (concurrent l) → Σ (Packet l e h (returned a) q) λ p →
+      Survives h u q → Σ (Packet l e h (returned a) q) λ p →
         (completed h (ticket q) ≡ just (Packet.encode p)) ×
-        (activeTime e (Packet.end p) ≤ activeTime e u + concurrent l) ×
         Σ Revision λ w → published (view h (Packet.read p) (selected q)) ≡ just w
     inspect : ∀ t c r → status h t c ≡ just r → Σ (Dec (Healthy e h t c)) λ check →
       describe e h t c check ≡ r
-    warmInput : ∀ k t q → (t , q) ∈ cohortRows e h k →
-      (arrives e h t q) × (temperature e t q ≡ reused) × Healthy e h t (selected q)
-    middle : ∀ k → Budget (50 * Latency.measured l e h (cohortRows e h k)) (100 * onTime e h (median l) (cohortRows e h k))
-    tail : ∀ k → Budget (95 * Latency.measured l e h (cohortRows e h k)) (100 * onTime e h (p95 l) (cohortRows e h k))
 
 module Answers {l e h} (r : Readers l e h) where
   open Readers r
@@ -357,7 +396,7 @@ module Answers {l e h} (r : Readers l e h) where
   identify : ∀ t q a → arrives e h t q → Responded h t q a →
     Σ (Packet l e h t q) λ packet → Packet.encode packet ≡ a
   identify t q a issued reply with serve t q issued (inj₂ (a , reply))
-  ... | packet , delivered , cost = packet , just-injective (trans (sym delivered) reply)
+  ... | packet , delivered = packet , just-injective (trans (sym delivered) reply)
 
   scoped : Isolation e h
   scoped t q a issued reply with identify t q a issued reply
@@ -393,31 +432,38 @@ module Answers {l e h} (r : Readers l e h) where
   ... | indexingReply , p , refl , w , actual =
     indexingReply , cong (deliveryFor q) actual , Packet.accepted p , Packet.sent p , w , actual
 
+  deliveredPage : ∀ t q a r → arrives e h t q → Responded h t q a →
+    completed h (ticket q) ≡ just r →
+    (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
+    Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
+      Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
+      (∀ x → x ∈ hits r → allowed e (readAt r) (selected q) w x ≡ true)
+  deliveredPage t q a result issued answered done
+    with completedPacket t q a result issued answered done
+  ... | _ , p , refl , w , actual =
+    refl , accurate e h _ _ (Packet.check p) , w , actual , Packet.page p w actual ,
+    λ x found → Packet.authorized p w actual x
+      (selectedHit {l} {limit q} (mode q) (Packet.page p w actual) found)
+
   resumed : Resumption l e h
   resumed = record { correctKind = kind ; afterPublication = publication ; preserve = retainQuery
+    ; deliveredPage = deliveredPage
     ; resume = λ t q a issued replied waiting u v later available live →
-      let p , delivered , due , w , actual = continued t q a issued replied waiting u v later available live
-      in Packet.encode p , delivered , Packet.accepted p , Packet.sent p , due ,
-        cong (deliveryFor q) actual , refl , accurate e h _ _ (Packet.check p) ,
-        w , actual , Packet.page p w actual ,
-        λ x found → Packet.authorized p w actual x
-          (selectedHit {l} {limit q} (mode q) (Packet.page p w actual) found) }
+      let p , delivered , w , actual = continued t q a issued replied waiting u v later available live
+      in Packet.encode p , delivered , Packet.accepted p , Packet.sent p ,
+        cong (deliveryFor q) actual , deliveredPage t q a _ issued replied delivered }
 
-  timely : Responsive l e h
-  timely = record
+  responsive : Responsive l e h
+  responsive = record
     { admission = admission ; intakeExact = receipts ; queued = retainInitial
     ; removal = record { permanent = irreversible ; erase = cleared
         ; initial = firstLive ; final = lastLive ; release = releaseExpired h }
-    ; delivers = λ t q issued live → let p , received , cost = serve t q issued (inj₁ live) in
-        Packet.encode p , received , Packet.accepted p , Packet.sent p , within cost
-    ; representative = λ k t q member → let i , w , healthy = warmInput k t q member in
-        i , w , proj₁ healthy
-    ; p50Pass = λ k → within (middle k)
-    ; p95Pass = λ k → within (tail k) }
+    ; delivers = λ t q issued live → let p , received = serve t q issued (inj₁ live) in
+        Packet.encode p , received , Packet.accepted p , Packet.sent p }
 
 record Execution (l : Limits) (e : Reference) (h : Trace) : Set where
   field
-    worker : Schedule l e h
+    worker : Worker e h
     durable : Storage e h
     charges : Meter l e h
     clients : Readers l e h
@@ -428,10 +474,10 @@ refines {l} {e} {h} run = record
   ; m2 = λ t c v proof → cells {e} {t} {c} {v} {view h t c}
       (Storage.content durable t c v proof)
   ; m3 = Answers.ranked clients
-  ; m4 = record { observes = Progress.scans worker ; publishes = Progress.publishes worker }
+  ; m4 = Durable.convergence worker durable
   ; m5 = Durable.recovery worker durable
   ; m6 = economy charges
-  ; m7 = Answers.timely clients
+  ; m7 = Answers.responsive clients
   ; m8 = Answers.truthful clients
   ; continuation = Answers.resumed clients }
   where open Execution run
