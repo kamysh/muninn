@@ -1,6 +1,19 @@
 # Reading the Muninn specification
 
 Start with [the eight application guarantees](spec/Muninn/Purpose.lagda.md).
+[Watch registration](spec/Muninn/WatchResources.lagda.md) and
+[write scope](spec/Muninn/IndexScope.lagda.md) explain how observation differs
+from permission to publish. [Tool annotations](spec/Muninn/McpAnnotations.lagda.md)
+describe what clients may observe.
+
+Trace a search through the [admission proof](spec/Muninn/AdmissionProof.lagda.md),
+[worker handoff](spec/Muninn/SearchOwnership.lagda.md),
+[durable queue](spec/Muninn/SearchStore.lagda.md),
+[dispatch rotation](spec/Muninn/SearchScheduler.lagda.md) and
+[removal](spec/Muninn/SearchRemoval.lagda.md).
+The [registry proof](spec/Muninn/RegistryProof.lagda.md) states the remaining
+transition and measurement obligations.
+
 Follow the [source inventory](spec/Muninn/SourceInventory.lagda.md),
 [inventory decision](spec/Muninn/InventoryDecision.lagda.md),
 [reference ranking](spec/Muninn/ReferenceSearch.lagda.md),

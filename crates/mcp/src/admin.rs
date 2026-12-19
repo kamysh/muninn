@@ -152,9 +152,13 @@ pub async fn cancel_work(ctx: &SearchContext, repo: &str, operation_id: &str) ->
     if let Ok(id) = Uuid::parse_str(operation_id) {
         let id = id.to_string();
         if owned_control::mcp_request_owner(client, &id).await? == Some(Some(family_id)) {
+            let mut connection = db::connect(&ctx.config.database).await?;
+            let tx = connection.transaction().await?;
             let removed =
-                owned_control::finish_receipt(client, &schema, &id, &json!({"cancelled": true}))
+                owned_control::finish_receipt(&tx, &schema, &id, &json!({"cancelled": true}))
                     .await?;
+            crate::requests::release(&tx, &id).await?;
+            tx.commit().await?;
             return Ok(json!({"cancelled": removed > 0, "removed_rows": removed}));
         }
     }

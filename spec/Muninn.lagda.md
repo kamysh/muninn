@@ -115,6 +115,7 @@ import Muninn.Dispatcher
 import Muninn.IndexScope
 import Muninn.SearchScheduler
 import Muninn.SearchStore
+import Muninn.SearchOwnership
 import Muninn.AdmissionProof
 import Muninn.RegistryProof
 import Muninn.ReferenceSearch

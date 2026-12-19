@@ -14,10 +14,11 @@ case "${1:-}" in
         # terminal_session is a subprocess entry point, exercised by every PTY
         # parent test with its required terminal and scenario environment.
         # family_persistence has already run above against the empty fixture.
+        # That parent also ran fatal_migration_child with the required failing schema.
         result=0
         cargo test --workspace --all-targets --locked --offline --no-fail-fast -- \
             --include-ignored --nocapture --test-threads=1 --skip tui::tests::terminal_session \
-            --skip family_persistence || result=$?
+            --skip family_persistence --skip fatal_migration_child || result=$?
         cargo test --workspace --doc --locked --offline || result=$?
         exit "$result"
         ;;

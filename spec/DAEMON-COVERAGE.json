@@ -24,6 +24,7 @@
   },
   "calls": {
     "main:main": {
+      "tokio::spawn": {"count": 1, "targets": ["job:recoverOperation"]},
       "db::connect_with_app_name": {"count": 1, "targets": ["control:startup"]},
       "db::exit_on_migration_failure": {"count": 1, "targets": ["control:startup"]},
       "db::run_migrations": {"count": 1, "targets": ["job:preparePublic"]},

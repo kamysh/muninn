@@ -647,7 +647,7 @@ pub async fn list_knowledge(ctx: &SearchContext, repo_path: &str) -> Result<serd
     Ok(serde_json::to_value(response)?)
 }
 
-fn normalize_limit(limit: Option<i64>) -> Result<i64> {
+pub(super) fn normalize_limit(limit: Option<i64>) -> Result<i64> {
     let limit = limit.unwrap_or(10);
     anyhow::ensure!(limit >= 1, "limit must be at least 1");
     anyhow::ensure!(

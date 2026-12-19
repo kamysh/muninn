@@ -1607,6 +1607,7 @@ dependencies = [
  "futures",
  "ignore",
  "muninn-core",
+ "muninn-mcp",
  "notify",
  "serde_json",
  "tempfile",
