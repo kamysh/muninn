@@ -12,7 +12,11 @@ marks to detect missed peaks.
 Use two linked checkouts, a shared baseline of 10,000 eligible text files
 and 100,000 passages, and a delta of 100 files with 1,000 passages. Cap each
 benchmark passage at 256 tokens. Run at least 100 warm requests per mode
-on each checkout, then repeat during recovery. Exercise rare definitions,
+on each checkout, then repeat during recovery. That gives 1,200 measured
+warm requests in each load class across six modes. Repeat independent
+deltas as needed. Count calls from all repetitions, including those made
+while coverage is partial. A request on the linked checkout can compete
+with repair on the base checkout. Classify load across the whole group. Exercise rare definitions,
 an absent name, scope collisions and a lost rename event. Exact search
 provides the comparison for approximate recall. Every accepted request enters the ledger. Report timely removals separately. Each other admission
 counts, including a timeout. Keep the offered, accepted and busy counts
@@ -140,8 +144,8 @@ module Workload (facts : R.Evidence) (environment : P.Reference) where
 
 One fast query copied a hundred times could make both percentile checks
 pass. Require distinct operation IDs. Include every accepted warm query
-in the measurement interval for that checkout, load and mode. The
-separate hard deadline still applies to cold and competing calls. Test
+in the entire run for that checkout, load and mode. A resident encoder
+under contention still counts. A cold start has its own hard deadline. Test
 both checkouts at rest and while the watcher is doing incremental work.
 Retain all admissions for the cancellation report. The minimum of 100
 applies after excluding timely removals. Search budgets are identical
@@ -155,25 +159,185 @@ open import Relation.Binary.PropositionalEquality using (_≢_)
 
 record Cohort (e : P.Reference) (h : P.Trace)
               (c : P.Checkout) (kind : P.Load) (m : P.Mode) : Set where
-  field first last key : ℕ
+  field key : ℕ
   rows = P.cohortRows e h key
   cancelledCount = P.Latency.cancellations (limits 0) e h rows
   member : ℕ → P.Query → Set
-  member t q = (first ≤ t) × (t ≤ last) × P.arrives e h t q ×
+  member t q = P.arrives e h t q ×
     (P.Query.mode q ≡ m) × (P.Query.selected q ≡ c) ×
-    (P.Reference.demand e t ≡ kind) × (P.Reference.temperature e t q ≡ P.reused)
+    (P.Reference.demand e t ≡ kind) × (P.Reference.temperature e t q ≢ P.first)
   field
     enough : 100 ≤ P.Latency.measured (limits 0) e h rows
     separate : Unique (map (λ row → P.Query.ticket (proj₂ row)) rows)
     include : ∀ t q → member t q → (t , q) ∈ rows
     exclude : ∀ t q → (t , q) ∈ rows → member t q
 
+```
+
+## Establish that the benchmark actually exercises recovery
+
+Count distinct source identities, including the ones absent from storage.
+Require both linked checkouts to have the populated baseline at every
+serving admission. For each repair, start the throughput clock at the
+first publication of a controlled fixture with 1,000 missing vectors.
+Use a fresh revision in each replay. This measures repair of an existing
+backlog independently of how many vectors ordinary publication prepares.
+The broader incremental memory limit also covers work before publication.
+Starting at the first successful embedding would hide queueing and
+retries. Finish when the whole revision is complete. Accept an incremental
+sample only while at least one of those vectors is still outstanding on
+one of the two checkouts. This permits searching the other checkout.
+A second batch has its own clock and cannot dilute a slow first batch.
+
+```agda
+open import Data.List using (List)
+open import Data.Bool using (true)
+open import Data.Maybe using (just)
+open import Data.Sum using (_⊎_)
+
+record Count (n : ℕ) (required : ℕ → Set) : Set where
+  field
+    ids : List ℕ
+    size : length ids ≡ n
+    distinct : Unique ids
+    sound : ∀ i → i ∈ ids → required i
+    exhaustive : ∀ i → required i → i ∈ ids
+
+record Baseline (e : P.Reference) (h : P.Trace) (c : P.Checkout) (t : ℕ) : Set where
+  required : P.Kind → ℕ → Set
+  required k i = P.Reference.needed e c (P.Reference.revision e t c) (S.key k i) ≡ true
+  field
+    covered : P.Healthy e h t c
+    files : Count 10000 (required P.file)
+    passages : Count 100000 (required P.passage)
+
+record Repair (e : P.Reference) (h : P.Trace) (c : P.Checkout) (t : ℕ) : Set where
+  field start duration : ℕ
+  finish : ℕ
+  finish = start + duration
+  revision : P.Revision
+  revision = P.Reference.revision e start c
+  outstanding : ℕ → ℕ → Set
+  outstanding u i = (P.Reference.needed e c revision (S.key P.vector i) ≡ true) ×
+    (P.View.item (P.Trace.view h u c) (S.key P.vector i) ≢ P.ready)
+  field
+    published : P.View.published (P.Trace.view h start c) ≡ just revision
+    first : ∀ u → u < start → P.View.published (P.Trace.view h u c) ≢ just revision
+    backlog : Count 1000 (outstanding start)
+    stable : P.Stable e c start finish
+    overlaps : (start ≤ t) × (t < finish)
+    pending : Σ ℕ λ i → (i ∈ Count.ids backlog) × outstanding t i
+    done : P.Complete e h finish c
+    timely : duration ≤ P.Limits.repair (limits 1000)
+
+  throughput : 5 * duration ≤ 1000 * 1000
+  throughput = rate 1000 duration timely
+
 record Measurements (e : P.Reference) (h : P.Trace) : Set where
   field
     base linked : P.Checkout
     different : base ≢ linked
-    quietBase : ∀ m → Cohort e h base P.idle m
-    quietLinked : ∀ m → Cohort e h linked P.idle m
+    sameFamily : P.Reference.familyOf e base ≡ P.Reference.familyOf e linked
+    recovering : ∀ t q → P.arrives e h t q → P.Reference.demand e t ≡ P.incremental →
+      Repair e h base t ⊎ Repair e h linked t
+    populated : ∀ t q → P.arrives e h t q → P.Reference.demand e t ≡ P.serving →
+      Baseline e h base t × Baseline e h linked t
+    servingBase : ∀ m → Cohort e h base P.serving m
+    servingLinked : ∀ m → Cohort e h linked P.serving m
     updatingBase : ∀ m → Cohort e h base P.incremental m
     updatingLinked : ∀ m → Cohort e h linked P.incremental m
+```
+
+## Measure a search separately from a sleeping watcher
+
+A resident encoder can serve a query while no files change. Applying the
+idle watcher limit to that process group would charge useful work to idle
+time. Report the highest simultaneous group reading in this phase. Both
+an upper bound and a tick attaining it are required, so a guessed upper
+bound cannot serve as the measurement. There is no pass threshold for
+this reading. During repair and rebuilding the group limits still apply,
+even when searches overlap. After a full minute of continuous quiet check
+the watcher at every subsequent quiet tick, including the first eligible
+one. A run without such an interval supplies no idle evidence.
+
+```agda
+open import Data.Empty using (⊥)
+import Muninn.AdmissionProof as Admission
+import Muninn.Service as Service
+
+record Resources (l : P.Limits) (e : P.Reference) (h : P.Trace) : Set where
+  open P.Reference e
+  open P.Trace h
+  open P.Limits l
+  Quiet : ℕ → ℕ → Set
+  Quiet a t = P.During a t (λ u → demand u ≡ P.idle)
+  field
+    subset : ∀ t → watcherBytes t ≤ peakBytes t
+    active : ∀ t q → P.arrives e h t q → demand t ≢ P.idle
+    settled : Σ ℕ λ a → Quiet a (a + 60000)
+    idleWatcher : ∀ a t → a + 60000 ≤ t → Quiet a t → watcherBytes t ≤ idleBytes
+    servingPeak : ℕ
+    observed : Σ ℕ λ t → (demand t ≡ P.serving) × (peakBytes t ≡ servingPeak)
+    maximum : ∀ t → demand t ≡ P.serving → peakBytes t ≤ servingPeak
+    incremental : ∀ t → demand t ≡ P.incremental → peakBytes t ≤ incrementalBytes
+    rebuild : ∀ t → demand t ≡ P.rebuilding → peakBytes t ≤ rebuildBytes
+    rebuilt : Σ ℕ λ t → demand t ≡ P.rebuilding
+```
+
+## A release needs one consistent set of observations
+
+A four-slot reservation establishes room on the calendar. It cannot
+make the database commit on time. Test actual completion on the same
+history as the memory readings and percentile counts. Pin the repair
+allowance to the prescribed 1,000-passage delta. Repeating the delta
+does not buy a larger allowance for one repair. Check individual calls
+as well as percentiles. A single late commit fails qualification even
+if all other requests finish immediately.
+
+```agda
+record Qualification (l : P.Limits) (e : P.Reference) (h : P.Trace) : Set where
+  field
+    fixed : l ≡ limits 1000
+    capacity : P.Reference.pool e ≡ pool
+    samples : Measurements e h
+    coldStart : Σ ℕ λ t → Σ P.Query λ q →
+      P.arrives e h t q × (P.Reference.temperature e t q ≡ P.first)
+    costs : Resources l e h
+    schedule : Service.Schedule l e h
+    resumed : ∀ t q a → P.arrives e h t q → P.Responded h t q a →
+      P.Reply.delivery a ≡ P.indexing (P.Query.ticket q) → ∀ u v → P.Reply.returned a ≤ u →
+      P.View.published (P.Trace.view h u (P.Query.selected q)) ≡ just v →
+      P.LiveThrough e h u q (P.Limits.concurrent l) → Σ P.Reply λ r →
+        (P.Trace.completed h (P.Query.ticket q) ≡ just r) ×
+        (P.Reference.activeTime e (P.Reply.returned r) ≤ P.Reference.activeTime e u + P.Limits.concurrent l)
+    median : ∀ k → 50 * P.Latency.measured l e h (P.cohortRows e h k) ≤
+      100 * P.onTime e h (P.Limits.median l) (P.cohortRows e h k)
+    tail : ∀ k → 95 * P.Latency.measured l e h (P.cohortRows e h k) ≤
+      100 * P.onTime e h (P.Limits.p95 l) (P.cohortRows e h k)
+    deadlines : ∀ t q → P.arrives e h t q → Admission.Check.passes e h l t q ≡ true
+
+  performance : Service.Readers l e h → P.Performance l e h
+  performance readers = record
+    { freshness = record { observes = Service.Progress.scans schedule
+                         ; publishes = Service.Progress.publishes schedule }
+    ; repairs = Service.Progress.repairs schedule
+    ; initial = initial
+    ; continuationDue = resumed
+    ; p50Pass = median
+    ; p95Pass = tail }
+    where
+    module Check = Admission.Check e h l
+    initial : ∀ t q → P.arrives e h t q → P.Due l e h t q → Σ P.Reply λ r →
+      P.Responded h t q r × (t ≤ P.Reply.readAt r) × (P.Reply.readAt r ≤ P.Reply.returned r) ×
+      (P.Reference.activeTime e (P.Reply.returned r) ≤ Check.limitAt t q)
+    initial t q issued due with Check.sent t q due (deadlines t q issued)
+    ... | r , receipt with Service.Answers.identify readers t q r issued receipt
+    ...   | packet , refl = _ , receipt , Service.Packet.accepted packet ,
+      Service.Packet.sent packet , Check.timed t q _ receipt (deadlines t q issued)
+
+missDisqualifies : ∀ {l e h} t q → P.arrives e h t q →
+  Admission.Check.outcome e h l t q ≡ Admission.Check.missedBudget →
+  Qualification l e h → ⊥
+missDisqualifies {l} {e} {h} t q issued miss qualified =
+  Admission.Check.rejected e h l t q miss (Qualification.deadlines qualified t q issued)
 ```

@@ -58,19 +58,18 @@ module Load sources e readView observe system where
     oneSlot (subst (λ u → Sent (System.registry system) t q r
       (D.action path u) (path u) (path (suc u))) same (proj₂ left)) (proj₂ right)
 
-  limit : ∀ {l} → D.Certified l → ∀ t d n (batch : Fin n → P.Query) →
+  limit : ∀ {l} → D.Certified l → P.Performance l e (D.trace D.path₀) → ∀ t d n (batch : Fin n → P.Query) →
     (∀ i j → i Data.Fin.< j → batch i ≢ batch j) →
     (∀ i → P.arrives e (D.trace D.path₀) t (batch i)) →
     (∀ i → P.Due l e (D.trace D.path₀) t (batch i)) →
     (∀ i → P.deadline l (temperature e t (batch i)) ≤ d) →
     suc d < n → ⊥
-  limit {l} cert t d n batch distinct issued live bounded tooMany =
+  limit {l} cert service t d n batch distinct issued live bounded tooMany =
     collide (pigeonhole tooMany slot)
     where
     open import Data.Nat.Properties using (+-monoʳ-≤; +-mono-≤)
     open import Data.Product using (∃₂)
-    service = P.Purpose.m7 (D.everyExecution cert D.path₀ D.nonempty)
-    packet = λ i → P.Responsive.delivers service t (batch i) (issued i) (live i)
+    packet = λ i → P.Performance.initial service t (batch i) (issued i) (live i)
     reply = λ i → proj₁ (packet i)
     when = λ i → Clock.elapsed (returned (reply i))
     lower : ∀ i → Clock.elapsed t ≤ when i
@@ -92,12 +91,12 @@ module Load sources e readView observe system where
         (Clock.uniqueLive _ _ (proj₁ (emitted i)) (proj₁ (emitted j))
           (trans (sym (restore i)) (trans (cong (λ s → Clock.elapsed t + toℕ s) equal) (restore j)))))
 
-  outage : ∀ {l} → D.Certified l → ∀ t q → P.arrives e (D.trace D.path₀) t q →
+  outage : ∀ {l} → D.Certified l → P.Performance l e (D.trace D.path₀) → ∀ t q → P.arrives e (D.trace D.path₀) t q →
     P.Due l e (D.trace D.path₀) t q →
     (∀ u → t ≤ u → activeTime e u ≤ activeTime e (P.Query.submitted q) + P.deadline l (temperature e t q) →
       available e u ≡ false) → ⊥
-  outage cert t q issued live down
-    with P.Responsive.delivers (P.Purpose.m7 (D.everyExecution cert D.path₀ D.nonempty)) t q issued live
+  outage cert perf t q issued live down
+    with P.Performance.initial perf t q issued live
   ... | r , received , started , finished , due =
     impossible (trans (sym (proj₁ (D.Certified.original cert D.path₀ D.nonempty t q r received)))
       (down (returned r) (≤-trans started finished) due))
@@ -106,7 +105,7 @@ module Load sources e readView observe system where
     impossible ()
 ```
 
-Every delivered search must have a live tick within its charged budget.
+Every search meeting the release ceiling needs a live delivery tick within its charged budget.
 A finite external outage leaves the charged time unchanged. The proof
 still rules out using a paused tick as an extra delivery slot. The
 original arrival and every earlier millisecond of internal waiting count.

@@ -15,10 +15,12 @@ The admission world fixes the
 slot number, even when a later publication wakes a continuation. A
 pending request must be ready throughout its last sweep and the actual
 search action must produce its packet. Earlier completion also suffices.
-On the tick where
-the processing allowance ends it must have an encoded packet, unless the
-registration has ended. The same argument applies to the second deadline
-after publication. For example, a request that waits through a host outage
+A Plan gives a finite horizon for each piece of work, including a
+continuation after publication. It may depend on the execution. Merely
+choosing a large number proves nothing. The transition proof must still
+establish readiness at every eligible tick of the final sweep. No finite
+choice works for a stranded request. A late completion, however, satisfies
+progress and fails the independent latency test. For example, a request that waits through a host outage
 returns to the same queue position with its earlier elapsed time charged.
 The monitor provides the existence of another live tick. It does not say
 that a worker handled anything.
@@ -53,11 +55,15 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans
 
 import Muninn.SourceInventory as I
 
+record Plan : Set where
+  field
+    auditDelay publishDelay repairDelay : ℕ → P.Checkout → ℕ
+    initialDelay resumeDelay : ℕ → P.Query → ℕ
+
 module Derive (sources : I.Sources) (e : P.Reference) (l : P.Limits)
               readView (external : (ℕ → D.World) → P.Trace) (registry : D.Registry) (initialWorld : D.World)
               (adapter : Store.Store.Adapter e)
-              (firstRoom : ∀ temp → Scheduler.Schedule.allowance e ≤ P.deadline l temp)
-              (nextRoom : Scheduler.Schedule.allowance e ≤ P.Limits.concurrent l) where
+              (plan : (ℕ → D.World) → Plan) where
   module Wheel = Scheduler.Schedule e
   module DB = Store.Store e
   module Saved = DB.Use adapter
@@ -74,6 +80,11 @@ module Derive (sources : I.Sources) (e : P.Reference) (l : P.Limits)
   open P.Reply
 
   module Run (path : M.History) where
+    open Plan (plan path)
+    initialSpan : ℕ → P.Query → ℕ
+    initialSpan t q = Wheel.allowance + initialDelay t q
+    resumeSpan : ℕ → P.Query → ℕ
+    resumeSpan k q = Wheel.allowance + resumeDelay k q
     h = M.trace path
     module Metric = Admission.Check e h l
     module Ledger = Saved.History path h
@@ -109,7 +120,6 @@ module Derive (sources : I.Sources) (e : P.Reference) (l : P.Limits)
     Next : ℕ → P.Query → ℕ → Set
     Next start q u = Σ (S.Packet l e h start q) λ p →
       (completed (ticket q) ≡ just (S.Packet.encode p)) ×
-      (activeTime (S.Packet.end p) ≤ activeTime u + concurrent) ×
       Σ ℕ λ w → published (view (S.Packet.read p) (selected q)) ≡ just w
 
     -- A tick's database projection carries an observation for every
@@ -123,14 +133,13 @@ module Derive (sources : I.Sources) (e : P.Reference) (l : P.Limits)
         cells : ∀ c v → published (view u c) ≡ just v → ∀ i →
           S.Cell (obstacle u c i) (needed c v i) (item (view u c) i)
         charged : ∀ c i → S.Order (item (view u c) i) (changedInput u c i) (work u c i)
-        peak : S.Budget (peakBytes u) (P.footprint l (demand u))
         reportAt : ∀ c r → status u c ≡ just r →
           Σ (Dec (P.Healthy e h u c)) λ test → S.describe e h u c test ≡ r
-        audits : ∀ a c → a + S.interval ≡ u →
+        audits : ∀ a c → a + auditDelay a c ≡ u →
           Σ ℕ λ k → (a ≤ k) × (k ≤ u) × (P.Running e c k → audit k c ≡ true)
-        publish : ∀ a c → audit a c ≡ true → a + build ≤ u →
+        publish : ∀ a c → audit a c ≡ true → a + publishDelay a c ≤ u →
           P.Stable e c a u → published (view u c) ≡ just (revision a c)
-        repairItem : ∀ a c i → audit a c ≡ true → a + build + repair ≤ u →
+        repairItem : ∀ a c i → audit a c ≡ true → a + repairDelay a c ≤ u →
           P.Stable e c a u → needed c (revision a c) i ≡ true →
           P.During a u (λ x → obstacle x c i ≡ nothing) → item (view u c) i ≡ P.ready
 
@@ -140,11 +149,11 @@ module Derive (sources : I.Sources) (e : P.Reference) (l : P.Limits)
         intakeAt : intake u ≡ P.decisions e h u
         ledger : Ledger.Step u
         initial : ∀ t q → P.arrives e h t q →
-          Prepared u t q t (P.deadline l (temperature t q)) (First t q)
+          Prepared u t q t (initialSpan t q) (First t q)
         continuation : ∀ t q a k v → P.arrives e h t q → P.Responded h t q a →
           delivery a ≡ P.indexing (ticket q) → returned a ≤ k →
           published (view k (selected q)) ≡ just v →
-          Prepared u t q k concurrent (Next (returned a) q k)
+          Prepared u t q k (resumeSpan k q) (Next (returned a) q k)
 ```
 
 ## A missed deadline does not cancel a search
@@ -230,12 +239,12 @@ initial and resumed result separately.
 
       -- Progress has no hypothesis about the release score.
       complete : ∀ t q → P.arrives e h t q →
-        P.LiveThrough e h t q (P.deadline l (temperature t q)) → First t q
-      complete t q issued live = finish t q t _ (firstRoom (temperature t q))
-        (λ u → Queue.initial (queue u) t q issued) live
+        P.Survives h t q → First t q
+      complete t q issued live = finish t q t (initialSpan t q) (Data.Nat.Properties.m≤m+n _ _)
+        (λ u → Queue.initial (queue u) t q issued) (λ u later _ → live u later)
 
       lateCommit : ∀ t q → P.arrives e h t q →
-        P.LiveThrough e h t q (P.deadline l (temperature t q)) →
+        P.Survives h t q →
         Metric.limitAt t q < activeTime t →
         Σ P.Reply λ r → P.Responded h t q r × M.Emits path t q r × (Metric.passes t q ≡ false)
       lateCommit t q issued live late with complete t q issued live
@@ -243,30 +252,20 @@ initial and resumed result separately.
         emitted t q _ (inj₁ received) , Metric.late t q _ received
           (≤-trans (S.Packet.accepted p) (S.Packet.sent p)) late
 
-      serve : (∀ t q → P.arrives e h t q → Metric.passes t q ≡ true) →
-        ∀ t q → P.arrives e h t q →
-        (P.Due l e h t q ⊎ (Σ P.Reply λ r → P.Responded h t q r)) →
-        Σ (S.Packet l e h t q) λ p → (answer t q ≡ just (S.Packet.encode p)) ×
-          S.Budget (activeTime (S.Packet.end p)) (Metric.limitAt t q)
-      serve score t q issued obligation with reported obligation
-        where
-        reported : P.Due l e h t q ⊎ (Σ P.Reply λ r → P.Responded h t q r) →
-          Σ P.Reply λ r → P.Responded h t q r
-        reported (inj₁ due) = Metric.sent t q due (score t q issued)
-        reported (inj₂ observed) = observed
-      ... | a , observed with proj₂ (Delivery.initial (sends (returned a)) t q a refl observed)
-      ...   | p , received = p , received , record
-        { reserved = Metric.limitAt t q
-        ; charged = Metric.timed t q _ received (score t q issued)
-        ; admitted = ≤-refl }
+      serve : ∀ t q → P.arrives e h t q →
+        (P.Survives h t q ⊎ (Σ P.Reply λ r → P.Responded h t q r)) → First t q
+      serve t q issued (inj₁ live) = complete t q issued live
+      serve t q issued (inj₂ (a , obs)) =
+        proj₂ (Delivery.initial (sends (returned a)) t q a refl obs)
 
       resume : ∀ t q a → P.arrives e h t q → P.Responded h t q a →
         delivery a ≡ P.indexing (ticket q) → ∀ k v → returned a ≤ k →
         published (view k (selected q)) ≡ just v →
-        P.LiveThrough e h k q concurrent → Next (returned a) q k
+        P.Survives h k q → Next (returned a) q k
       resume t q a issued observed pending k v later ready live =
-        finish t q k concurrent nextRoom (λ u →
-          Queue.continuation (queue u) t q a k v issued observed pending later ready) live
+        finish t q k (resumeSpan k q) (Data.Nat.Properties.m≤m+n _ _) (λ u →
+          Queue.continuation (queue u) t q a k v issued observed pending later ready)
+          (λ u le _ → live u le)
 
       completion : ∀ t q a r → P.arrives e h t q → P.Responded h t q a →
         completed (ticket q) ≡ just r →
@@ -306,11 +305,12 @@ initial and resumed result separately.
         History.remembered t q u issued (≤-trans (afterArrival t q a received) later)
           (λ v le → Store.continuing h t q a u v (proj₂ issued) le (earlier v u _ le live) received waiting final)
 
-      schedule : S.Schedule l e h
+      schedule : S.Worker e h
       schedule = record
-        { checkpoint = λ a c → Snapshot.audits (db (a + S.interval)) a c refl
-        ; commit = λ a u c → Snapshot.publish (db u) a c
-        ; finish = λ a u c i → Snapshot.repairItem (db u) a c i }
+        { scan = λ a c → let u , au , _ , tick = Snapshot.audits (db (a + auditDelay a c)) a c refl
+                         in u , au , tick
+        ; installBy = λ a c → publishDelay a c , λ u → Snapshot.publish (db u) a c
+        ; repairBy = λ a c → repairDelay a c , λ u i → Snapshot.repairItem (db u) a c i }
 
       store : S.Storage e h
       store = record
@@ -320,8 +320,7 @@ initial and resumed result separately.
 
       meter : S.Meter l e h
       meter = record
-        { orders = λ t → Snapshot.charged (db t)
-        ; resident = λ t → Snapshot.peak (db t) }
+        { orders = λ t → Snapshot.charged (db t) }
 
       -- A slow delivery still owes isolation, ranking and an honest report.
       packetOf : ∀ t q a → P.Responded h t q a →
@@ -341,10 +340,8 @@ initial and resumed result separately.
       retrieval t q a issued reply with packetOf t q a reply
       ... | p , refl = S.Packet.page p
 
-      freshness : P.Freshness l e h
-      freshness = record
-        { observes = S.Progress.scans schedule
-        ; publishes = S.Progress.publishes schedule }
+      freshness : P.Convergence e h
+      freshness = S.Durable.convergence schedule store
 
       recovery : P.Recovery l e h
       recovery = S.Durable.recovery schedule store
@@ -400,10 +397,10 @@ benchmark are a separate input to the percentile calculation.
 
     lateRejects : ∀ t q → P.arrives e h t q →
       P.LiveThrough e h t q (P.deadline l (temperature t q)) →
-      Run.Metric.limitAt path t q < activeTime t → M.Certified l → Data.Empty.⊥
+      Run.Metric.limitAt path t q < activeTime t → P.Performance l e h → Data.Empty.⊥
     lateRejects t q issued live late cert =
       Data.Nat.Properties.≤⇒≯ (Run.Metric.bound path t q
-        (P.Purpose.m7 (M.everyExecution cert path raw)) issued due) late
+        cert issued due) late
       where
       due : P.Due l e h t q
       due u _ within with Data.Nat.Properties.≤-total u t
@@ -411,16 +408,8 @@ benchmark are a separate input to the percentile calculation.
         (live t ≤-refl (Data.Nat.Properties.m≤m+n _ _))
       ... | inj₂ le = ⊥-elim (Data.Nat.Properties.≤⇒≯ (≤-trans (Time.monotone le) within) late)
 
-    record Sample : Set where
-      field
-        deadlines : ∀ t q → P.arrives e h t q → Run.Metric.passes path t q ≡ true
-        warm : ∀ k t q → (t , q) ∈ P.cohortRows e h k →
-          (temperature t q ≡ P.reused) × P.Healthy e h t (selected q)
-        middle : ∀ k → S.Budget (50 * P.Latency.measured l e h (P.cohortRows e h k)) (100 * P.onTime e h median (P.cohortRows e h k))
-        tail : ∀ k → S.Budget (95 * P.Latency.measured l e h (P.cohortRows e h k)) (100 * P.onTime e h p95 (P.cohortRows e h k))
-
-    clients : Sample → S.Readers l e h
-    clients measured = record
+    clients : S.Readers l e h
+    clients = record
       { admission = λ u → Run.Queue.admitted (A.queue u)
       ; receipts = λ u → Run.Queue.intakeAt (A.queue u)
       ; irreversible = Removal.History.permanent e path
@@ -428,28 +417,24 @@ benchmark are a separate input to the percentile calculation.
       ; firstLive = λ t q a _ received → proj₁ (Run.Delivery.initial (A.sends (returned a)) t q a refl received)
       ; lastLive = λ t q r issued done → proj₁ (Run.Delivery.final (A.sends (returned r)) t q r refl issued done)
       ; retainInitial = A.saved
-      ; serve = A.serve (Sample.deadlines measured)
+      ; serve = A.serve
       ; completedPacket = A.completion
       ; retainQuery = A.retained
       ; continued = A.resume
       ; inspect = λ u → Run.Snapshot.reportAt (A.db u)
-      ; warmInput = λ k t q member → P.cohortAdmitted e h k t q
-          (Run.Queue.admitted (A.queue t)) member , Sample.warm measured k t q member
-      ; middle = Sample.middle measured
-      ; tail = Sample.tail measured }
+      }
 
-    account : Sample → S.Execution l e h
-    account measured = record
-      { worker = A.schedule ; durable = A.store ; charges = A.meter ; clients = clients measured }
+    account : S.Execution l e h
+    account = record
+      { worker = A.schedule ; durable = A.store ; charges = A.meter ; clients = clients }
 
-  construct : I.Binding sources e → (proof : Induction) →
-    (∀ path raw → Prefix.Sample proof path raw) → M.Certified l
-  construct inputs proof samples = record
+  construct : I.Binding sources e → (proof : Induction) → M.Certified l
+  construct inputs proof = record
     { inventory = inputs
     ; original = λ path raw t q r received → Prefix.A.emitted proof path raw t q r (inj₁ received)
     ; resumed = λ path raw t q r received → Prefix.A.emitted proof path raw t q r (inj₂ received)
     ; recorded = λ path raw → Prefix.A.logged proof path raw
-    ; account = λ path raw → Prefix.account proof path raw (samples path raw) }
+    ; account = λ path raw → Prefix.account proof path raw }
 ```
 
 ## Apply the construction to the local release workload
@@ -462,17 +447,14 @@ initialization and preservation proof and the benchmark evidence.
 
 ```agda
 module Local (facts : R.Evidence) (environment : P.Reference) (backlog : ℕ)
-             readView observe registry initialWorld adapter where
+             readView observe registry initialWorld adapter plan where
   module W = B.Workload facts environment
-  room : ∀ temp → Scheduler.Schedule.allowance W.Comparison.reference ≤ P.deadline (B.limits backlog) temp
-  room temp = ≤-trans B.sweepFits (B.fits backlog temp)
   module Proof = Derive (R.Evidence.scans facts) W.Comparison.reference
-    (B.limits backlog) readView observe registry initialWorld adapter room (room P.competing)
+    (B.limits backlog) readView observe registry initialWorld adapter plan
   module M = Proof.M
-  module Apply (steps : Proof.Induction)
-               (samples : ∀ path raw → Proof.Prefix.Sample steps path raw) where
+  module Apply (steps : Proof.Induction) where
     certificate : M.Certified (B.limits backlog)
-    certificate = Proof.construct W.coverage steps samples
+    certificate = Proof.construct W.coverage steps
 
     allEight : ∀ path → M.Raw path →
       P.Purpose (B.limits backlog) W.Comparison.reference (M.trace path)
@@ -498,7 +480,7 @@ module Necessity sources e readView observe system where
   module M = D.Machine sources e readView observe system
 
   scheduled : ∀ {l} → M.Certified l → ∀ path → M.Raw path →
-    ∀ t q → P.arrives e (M.trace path) t q → P.Due l e (M.trace path) t q →
+    ∀ t q → P.arrives e (M.trace path) t q → P.Survives (M.trace path) t q →
     Σ ℕ λ u → M.action path u ≡ D.search t q
   scheduled cert path raw t q admitted due with M.delivered cert path raw t q admitted due
   ... | r , live , sent = P.Reply.returned r , identify sent
@@ -508,7 +490,7 @@ module Necessity sources e readView observe system where
     identify (D.searchReply _) = refl
 
   starvation : ∀ {l} path → M.Raw path → ∀ t q →
-    P.arrives e (M.trace path) t q → P.Due l e (M.trace path) t q →
+    P.arrives e (M.trace path) t q → P.Survives (M.trace path) t q →
     (∀ u → M.action path u ≢ D.search t q) → M.Certified l → ⊥
   starvation path raw t q admitted due missed cert with scheduled cert path raw t q admitted due
   ... | u , action = missed u action
@@ -556,7 +538,7 @@ module Silent (registry : D.Registry) (initial : D.World)
 
   impossible : ∀ {l} t q → P.arrives e (M.trace constant) t q → M.Certified l → ⊥
   impossible {l} t q issued = N.starvation {l} constant permitted t q issued
-    (λ u _ _ → remains u (P.Query.ticket q)) (λ u ())
+    (λ u _ → remains u (P.Query.ticket q)) (λ u ())
 ```
 
 ## What a cancelled cohort measures
@@ -585,10 +567,10 @@ module Unanswered (e : P.Reference) (h : P.Trace) where
   insufficient (suc _) _ ()
 
   conflict : ∀ {l} k → P.Latency.measured l e h (P.cohortRows e h k) ≢ zero →
-    Absent (P.cohortRows e h k) → P.Responsive l e h → ⊥
+    Absent (P.cohortRows e h k) → P.Performance l e h → ⊥
   conflict {l} k present missing ok = insufficient (P.Latency.measured l e h (P.cohortRows e h k)) present
     (subst (λ n → 95 * P.Latency.measured l e h (P.cohortRows e h k) ≤ 100 * n)
-      (none (P.Limits.p95 l) (P.cohortRows e h k) missing) (P.Responsive.p95Pass ok k))
+      (none (P.Limits.p95 l) (P.cohortRows e h k) missing) (P.Performance.p95Pass ok k))
 ```
 
 ## A percentage cannot exceed the measured population

@@ -224,9 +224,10 @@ module Guarantees sources reference readView observe system where
 
 A counterexample on any raw path rules out dispatch on **every** path of
 the same system under the same contract. A successful retry cannot erase
-an earlier violation. In particular, after the discovery, publication and
-repair deadlines, any still missing vector for a continuously eligible
-passage with available dependencies rules out certification. The passage
+an earlier violation. In particular, a vector for a continuously eligible
+passage with available dependencies cannot remain missing forever.
+The first theorem about vectors produces a finite recovery time on every
+path. The second checks a fixed deadline on a measured path. The passage
 is chosen from the source scan, including when its database row is missing.
 
 ```agda
@@ -245,7 +246,24 @@ is chosen from the source scan, including when its database row is missing.
   excludesDispatch {bad = bad} raw fails (D.run _ certified _ _) =
     fails (includingSilence certified bad raw)
 
+  open import Data.Product using (Σ; _×_; _,_)
+
+  vectorEventually : ∀ {l} → D.Certified l → ∀ path → D.Raw path →
+    ∀ a c → Σ N.ℕ λ b → (a N.≤ b) × (∀ u f n → b N.≤ u →
+      P.Stable reference c a u →
+      I.Selected (sources c (P.Reference.revision reference u c)) f →
+      n Member.∈ I.Source.passages f →
+      P.During a u (λ x → P.Reference.obstacle reference x c (I.key P.vector n) Eq.≡ M.nothing) →
+      P.View.item (readView (path u) c) (I.key P.vector n) Eq.≡ P.ready)
+  vectorEventually certified path raw a c
+    with P.Recovery.repairs (P.Purpose.m5 (includingSilence certified path raw)) a c
+  ... | b , later , repaired = b , later , λ u f n elapsed stable selected occurrence clear →
+    repaired u _ elapsed stable
+      (I.Binding.includes (D.Certified.inventory certified) c _ _
+        (I.vectorOf f n selected occurrence)) clear
+
   vectorDue : ∀ {l} → D.Certified l → ∀ path → D.Raw path →
+    P.Performance l reference (D.trace path) →
     ∀ a b c f n →
     (a N.+ 300000 N.+ P.Limits.build l N.+ P.Limits.repair l) N.≤ b →
     P.Stable reference c a b →
@@ -253,8 +271,8 @@ is chosen from the source scan, including when its database row is missing.
     n Member.∈ I.Source.passages f →
     P.During a b (λ u → P.Reference.obstacle reference u c (I.key P.vector n) Eq.≡ M.nothing) →
     P.View.item (readView (path b) c) (I.key P.vector n) Eq.≡ P.ready
-  vectorDue certified path raw a b c f n due stable selected occurrence clear =
-    P.Recovery.repairs (P.Purpose.m5 (includingSilence certified path raw))
+  vectorDue certified path raw score a b c f n due stable selected occurrence clear =
+    P.Performance.repairs score
       a b c _ due stable
       (I.Binding.includes (D.Certified.inventory certified) c _ _
         (I.vectorOf f n selected occurrence)) clear
@@ -265,25 +283,26 @@ is chosen from the source scan, including when its database row is missing.
 Use the same evidence and limits for all queries, including those resumed
 after publication. The admission proofs need no assumption that the
 registry works. Construct the certificate from the [transition proof](Muninn/RegistryProof.lagda.md)
-and cohort evidence for the supplied system. An implementation cannot provide its own reference
+for the supplied system. Check the measured workload separately. An implementation cannot provide its own reference
 page, vector denominator or queue length to this evaluation.
 
 Check [admission and deadline accounting](Muninn/AdmissionProof.lagda.md)
 against the [committed ticket](Muninn/SearchStore.lagda.md). Execution
 does not depend on passing a benchmark. A search saved after the
 deadline must still produce an answer unless removal intervenes. The
-same execution refutes certification. The result module additionally
-requires successful checks for every execution of the proposed system.
+same execution fails release qualification. The result keeps the universal
+guarantee available even when there is no passing measurement. The release
+check requires a real path of this system with its own observations.
 
 ```agda
 module LocalRelease (facts : Muninn.ReferenceSearch.Evidence)
                     (environment : Muninn.Purpose.Reference)
-                    (backlog : Data.Nat.ℕ) readView external registry initialWorld adapter where
+                    (backlog : Data.Nat.ℕ) readView external registry initialWorld adapter plan where
   module P = Muninn.Purpose
   module B = Muninn.ReleaseBudget
   module W = B.Workload facts environment
   module R = W.Comparison
-  module Certification = Muninn.RegistryProof.Local facts environment backlog readView external registry initialWorld adapter
+  module Certification = Muninn.RegistryProof.Local facts environment backlog readView external registry initialWorld adapter plan
   system = Certification.Proof.system
   observe = Certification.Proof.observe
   module D = Muninn.Dispatcher.Machine (Muninn.ReferenceSearch.Evidence.scans facts)
@@ -298,10 +317,16 @@ module LocalRelease (facts : Muninn.ReferenceSearch.Evidence)
       (complete; lateCommit; resume; isolation; coverage; retrieval; freshness; recovery; economy; honest)
     open Checked public using (lateRejects)
 
-  module Result (steps : Certification.Proof.Induction)
-                (samples : ∀ path raw → Certification.Proof.Prefix.Sample steps path raw) where
-    module Verified = Certification.Apply steps samples
+  module Result (steps : Certification.Proof.Induction) where
+    module Verified = Certification.Apply steps
     guarantee : ∀ path → D.Raw path →
       P.Purpose (B.limits backlog) R.reference (D.trace path)
     guarantee = Verified.allEight
+
+    qualify : ∀ path → D.Raw path →
+      B.Qualification (B.limits backlog) R.reference (D.trace path) →
+      (∀ mode → P.Witness R.reference (D.trace path) mode) → D.Release (B.limits backlog)
+    qualify path raw score demos = record
+      { accepted = Verified.certificate ; path = path ; raw = raw
+      ; measured = score ; demonstrates = demos }
 ```

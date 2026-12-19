@@ -13,8 +13,9 @@ maintenance. A new request for position 2 arriving at position 1 can
 wait through 1, 0, 4 and 3. Only live ticks advance the cursor.
 
 This is a dispatch opportunity, not a claim that an encoder runs in a
-millisecond. Preparation must be finished by the last rotation before
-the deadline. Later proofs use a conservative bound of two rotations,
+millisecond. The driver must show that preparation finishes before
+a finite final sweep. That sweep can be late. Only the measured response
+time determines whether the release deadline was met. Later proofs use a conservative bound of two rotations,
 allowing us to choose a fresh cycle without inspecting the current slot.
 
 ```agda
@@ -111,7 +112,7 @@ module Schedule (e : P.Reference) where
 ```
 
 A request may need most of its allowance to prepare an answer. Start
-the final sweep one rotation allowance before the hard deadline. The
+the final sweep one rotation allowance before the end of that interval. The
 following argument locates a real tick in that interval even when an
 outage spans the start or end of the sweep. An admission during an
 outage cannot be scheduled before its wall-clock arrival.
