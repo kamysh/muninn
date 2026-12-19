@@ -17,6 +17,7 @@ transition and measurement obligations.
 Follow the [source inventory](spec/Muninn/SourceInventory.lagda.md),
 [inventory decision](spec/Muninn/InventoryDecision.lagda.md),
 [reference ranking](spec/Muninn/ReferenceSearch.lagda.md),
+[revision-checked vector cache](spec/Muninn/VectorCache.lagda.md),
 [capacity proof](spec/Muninn/Capacity.lagda.md),
 [admission](spec/Muninn/Admission.lagda.md),
 [search clock](spec/Muninn/SearchClock.lagda.md),

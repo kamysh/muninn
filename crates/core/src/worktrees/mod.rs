@@ -22,6 +22,7 @@ pub use audit::AuditCache;
 mod initial;
 mod prepared;
 mod search;
+pub use search::clear_vector_cache;
 pub(crate) mod symlinks;
 pub use search::{
     directory_semantic_search_report, fulltext_search, fulltext_search_report, hybrid_search,

@@ -466,6 +466,9 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
                 &[],
             )
             .await?;
+        if tickets.is_empty() && active.is_empty() {
+            worktrees::clear_vector_cache().await;
+        }
         for row in tickets {
             let id: String = row.get(0);
             let family: Uuid = row.get(1);

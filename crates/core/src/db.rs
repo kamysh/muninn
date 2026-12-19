@@ -341,6 +341,7 @@ mod migration_tests {
                     "repo-file-layout",
                     "repo-policy-file-limits",
                     "repo-structural-analysis-revision",
+                    "repo-vector-revision",
                 ],
             ),
         ] {
