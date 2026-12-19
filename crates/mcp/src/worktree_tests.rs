@@ -221,10 +221,10 @@ async fn verify_first_structural_query(expanded: bool) -> Result<()> {
     let id = Uuid::new_v4().to_string();
     let args =
         json!({"symbol": "alpha", "relation": "callees", "repo": linked, "operation_id": id});
-    let git = repo_resolver::discover_git_checkout(&linked)
+    let linked_git = repo_resolver::discover_git_checkout(&linked)
         .await?
         .unwrap();
-    let merge = git.git_dir.join("MERGE_HEAD");
+    let merge = linked_git.git_dir.join("MERGE_HEAD");
     fs::write(&merge, "0000000000000000000000000000000000000000\n")?;
     let pending = dispatch_tool(&context, "search_structural", args.clone()).await;
     ensure!(
@@ -628,6 +628,28 @@ async fn verify_first_structural_query(expanded: bool) -> Result<()> {
     ensure!(exact["results"] == approximate["results"]);
     if !expanded {
         verify_search_recovery(&context, &linked).await?;
+        let unseen = fixture.join("unpublished");
+        git(
+            &main,
+            &["worktree", "add", "--detach", unseen.to_str().unwrap()],
+        )?;
+        ensure!(worktrees::resolve(&context.client, &unseen)
+            .await?
+            .is_none());
+        let ticket = Uuid::new_v4().to_string();
+        let first = dispatch_tool(
+            &context,
+            "search_structural",
+            json!({"repo":unseen,"operation_id":ticket,"symbol":"alpha","relation":"definition"}),
+        )
+        .await?;
+        ensure!(first["status"] == "indexing" && first["operation_id"] == ticket);
+        // Do not poll continue_request here. That would run the worker in
+        // the foreground and conceal a watcher that never resumes the query.
+        recover_in_watcher(&context, std::slice::from_ref(&ticket)).await?;
+        let page =
+            dispatch_tool(&context, "continue_request", json!({"operation_id":ticket})).await?;
+        ensure!(page["finished"] == true && page["result"]["symbols"][0]["name"] == "alpha");
     }
     check_note_receipts(&mut context, &fixture).await?;
     let mut client = Arc::try_unwrap(context.client)
@@ -640,6 +662,19 @@ async fn check_note_receipts(context: &mut SearchContext, fixture: &Path) -> Res
     use muninn_core::family_policy::{Backend, Policy};
     let root = fixture.join("notes");
     fs::create_dir(&root)?;
+    let legacy = Uuid::new_v4().to_string();
+    let direct = dispatch_tool(
+        context,
+        "search_knowledge",
+        json!({"repo":root,"query":"legacy","operation_id":legacy}),
+    )
+    .await?;
+    ensure!(direct["results"].is_array());
+    ensure!(
+        muninn_core::owned_control::mcp_request_owner(&*context.client, &legacy)
+            .await?
+            .is_none()
+    );
     let mut policy = Policy::shipped("scoped notes".into());
     policy.embeddings.backend = Backend::Local;
     policy.embeddings.model = None;
@@ -785,7 +820,33 @@ async fn check_note_receipts(context: &mut SearchContext, fixture: &Path) -> Res
     ensure!(converted_checkout == prior_checkout);
     let before = writer.query_one(&counts, &[&family]).await?;
     ensure!(before.get::<_, i64>(0) > 0);
+    // Retiring the family invalidates a committed note search even if
+    // another connection holds its worker lock. It cannot become a legacy read.
+    let abandoned = Uuid::new_v4().to_string();
+    let mut blocker = db::connect(&context.config.database).await?;
+    let held = blocker.transaction().await?;
+    held.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 3971))",
+        &[&abandoned],
+    )
+    .await?;
+    let search = json!({"repo":root,"query":"forgotten","operation_id":abandoned});
+    let pending = dispatch_tool(context, "search_knowledge", search.clone()).await?;
+    ensure!(pending["status"] == "pending");
     dispatch_tool(context, "unregister_family", json!({"repo": root})).await?;
+    held.rollback().await?;
+    let expired: bool = writer.query_one("SELECT family_id IS NULL AND search_slot IS NULL FROM mcp_request_owners WHERE operation_id=$1",&[&abandoned]).await?.get(0);
+    ensure!(expired);
+    let gone = dispatch_tool(
+        context,
+        "continue_request",
+        json!({"operation_id":abandoned}),
+    )
+    .await?;
+    ensure!(gone["resumed"] == false && gone.get("result").is_none());
+    ensure!(dispatch_tool(context, "search_knowledge", search)
+        .await
+        .is_err());
     let after = writer.query_one(&counts, &[&family]).await?;
     ensure!(after.get::<_, i64>(0) == 0);
     ensure!(before.get::<_, i64>(1) == after.get::<_, i64>(1));
@@ -825,7 +886,45 @@ async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<
                 .is_none()
         );
     }
+    for args in [
+        json!({"repo":checkout,"symbol":"alpha","relation":"bogus"}),
+        json!({"repo":checkout,"symbol":false,"relation":"definition"}),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let mut query = args;
+        query["operation_id"] = json!(&id);
+        ensure!(dispatch_tool(ctx, "search_structural", query)
+            .await
+            .is_err());
+        ensure!(
+            muninn_core::owned_control::mcp_request_owner(&*ctx.client, &id)
+                .await?
+                .is_none()
+        );
+    }
     let mut holder = db::connect(&ctx.config.database).await?;
+    // Delay the actual save beyond the warm deadline. A completed retry
+    // must recover the original receipt, including its submission time.
+    let delayed = Uuid::new_v4().to_string();
+    let args = json!({"repo":checkout,"query":"alpha","operation_id":delayed});
+    let lock = holder.transaction().await?;
+    lock.execute("SELECT pg_advisory_xact_lock(6802175552911)", &[])
+        .await?;
+    let (result, unlocked) =
+        tokio::join!(dispatch_tool(ctx, "search_fulltext", args.clone()), async {
+            tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+            lock.rollback().await
+        });
+    unlocked?;
+    let late = result?;
+    ensure!(late["results"].is_array());
+    let submitted = |row: tokio_postgres::Row| row.get::<_, std::time::SystemTime>(0);
+    let read_time =
+        "SELECT submitted_at FROM mcp_request_owners WHERE operation_id=$1 AND search_slot IS NULL";
+    let original = submitted(holder.query_one(read_time, &[&delayed]).await?);
+    ensure!(original.elapsed()?.as_millis() >= 2000);
+    ensure!(dispatch_tool(ctx, "search_fulltext", args).await? == late);
+    ensure!(submitted(holder.query_one(read_time, &[&delayed]).await?) == original);
     let tx = holder.transaction().await?;
     let mut ids = Vec::new();
     for _ in 0..4 {
@@ -854,6 +953,15 @@ async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<
     )
     .await?;
     ensure!(busy["accepted"] == false && busy["status"] == "busy" && busy["retryable"] == true);
+    let note_id = Uuid::new_v4().to_string();
+    let note = json!({"repo":checkout,"query":"alpha","operation_id":note_id});
+    let busy_note = dispatch_tool(ctx, "search_knowledge", note.clone()).await?;
+    ensure!(busy_note["status"] == "busy" && busy_note["accepted"] == false);
+    ensure!(
+        muninn_core::owned_control::mcp_request_owner(&*ctx.client, &note_id)
+            .await?
+            .is_none()
+    );
     let cancel = dispatch_tool(
         ctx,
         "cancel_work",
@@ -868,17 +976,21 @@ async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<
     )
     .await?;
     ensure!(reply.get("results").is_some(), "slot not released: {reply}");
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 3971))",
+        &[&note_id],
+    )
+    .await?;
+    let saved_note = dispatch_tool(ctx, "search_knowledge", note.clone()).await?;
+    ensure!(saved_note["finished"] == false);
     tx.rollback().await?;
-    let recovery = tokio::spawn(muninn_mcp::requests::recover(ctx.config.clone()));
-    let drained=tokio::time::timeout(std::time::Duration::from_secs(30),async{
-        loop {
-            let outstanding:i64=ctx.client.query_one("SELECT count(*) FROM mcp_request_owners WHERE search_slot IS NOT NULL AND operation_id=ANY($1)",&[&ids]).await?.get(0);
-            if outstanding==0 {return Ok::<_,anyhow::Error>(());}
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    }).await;
-    recovery.abort();
-    drained.context("watcher failed to finish abandoned searches")??;
+    let mut abandoned = ids.clone();
+    abandoned.push(note_id.clone());
+    recover_in_watcher(ctx, &abandoned).await?;
+    let recovered_note =
+        dispatch_tool(ctx, "continue_request", json!({"operation_id":note_id})).await?;
+    ensure!(recovered_note["finished"] == true && recovered_note["result"]["results"].is_array());
+    ensure!(dispatch_tool(ctx, "search_knowledge", note).await? == recovered_note["result"]);
     for id in &ids[1..] {
         let page = dispatch_tool(ctx, "continue_request", json!({"operation_id":id})).await?;
         ensure!(
@@ -887,4 +999,27 @@ async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<
         );
     }
     Ok(())
+}
+
+async fn recover_in_watcher(ctx: &SearchContext, ids: &[String]) -> Result<()> {
+    let recovery = tokio::spawn(muninn_mcp::requests::recover(ctx.config.clone()));
+    let drained = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let row = ctx
+                .client
+                .query_one(
+                    "SELECT count(*) FROM mcp_request_owners
+                 WHERE search_slot IS NULL AND family_id IS NOT NULL AND operation_id=ANY($1)",
+                    &[&ids],
+                )
+                .await?;
+            if row.get::<_, i64>(0) == ids.len() as i64 {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    recovery.abort();
+    drained.context("watcher failed to finish abandoned searches")?
 }

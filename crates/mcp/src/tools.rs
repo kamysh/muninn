@@ -206,6 +206,28 @@ pub struct StructuralParams {
     pub cwd: Option<String>,
 }
 
+fn structural_relation(name: &str) -> Result<(muninn_core::types::StructuralRelation, bool)> {
+    Ok(match name {
+        "callers" => (muninn_core::types::StructuralRelation::Calls, true),
+        "callees" => (muninn_core::types::StructuralRelation::Calls, false),
+        "imports" => (muninn_core::types::StructuralRelation::Imports, false),
+        "imported_by" => (muninn_core::types::StructuralRelation::Imports, true),
+        "defines" => (muninn_core::types::StructuralRelation::Defines, false),
+        "inheritors" => (muninn_core::types::StructuralRelation::InheritsFrom, true),
+        "inherits" => (muninn_core::types::StructuralRelation::InheritsFrom, false),
+        other => return Err(anyhow::anyhow!("unknown relation: {}", other)),
+    })
+}
+
+// Reject malformed requests before the durable queue can own them.
+pub(super) fn validate_structural(args: &serde_json::Value) -> Result<()> {
+    let params: StructuralParams = serde_json::from_value(args.clone())?;
+    if params.relation != "definition" {
+        structural_relation(&params.relation)?;
+    }
+    Ok(())
+}
+
 pub async fn search_structural(
     ctx: &SearchContext,
     params: StructuralParams,
@@ -230,16 +252,7 @@ pub async fn search_structural(
         let symbols = graph::query_definitions(&mut search_client, repo.id, &params.symbol).await?;
         return Ok(serde_json::json!({"symbols": symbols, "candidates": []}));
     }
-    let (relation, incoming) = match params.relation.as_str() {
-        "callers" => (muninn_core::types::StructuralRelation::Calls, true),
-        "callees" => (muninn_core::types::StructuralRelation::Calls, false),
-        "imports" => (muninn_core::types::StructuralRelation::Imports, false),
-        "imported_by" => (muninn_core::types::StructuralRelation::Imports, true),
-        "defines" => (muninn_core::types::StructuralRelation::Defines, false),
-        "inheritors" => (muninn_core::types::StructuralRelation::InheritsFrom, true),
-        "inherits" => (muninn_core::types::StructuralRelation::InheritsFrom, false),
-        other => return Err(anyhow::anyhow!("unknown relation: {}", other)),
-    };
+    let (relation, incoming) = structural_relation(&params.relation)?;
 
     let (candidates, view) = if let Some(target) = resolve_worktree(ctx, &search_params).await? {
         let (candidates, coverage) = worktrees::query_relationships_report(
@@ -566,12 +579,12 @@ pub(super) async fn write_note(
     Ok(item.into())
 }
 
-pub async fn search_knowledge(
+pub(super) async fn search_knowledge(
     ctx: &SearchContext,
     params: SearchKnowledgeParams,
+    location: knowledge::NoteLocation,
 ) -> Result<KnowledgeSearchResponse> {
     let limit = normalize_limit(params.limit)?;
-    let location = knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?;
     let dimension = location.embedding_dim.unwrap_or(ctx.embedding_dim);
     let vector = if knowledge::has_vectors(&ctx.client, &location, dimension).await? {
         let embedder = match location.family_id {
