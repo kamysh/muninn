@@ -1,6 +1,8 @@
+mod cache;
 use super::{schema, CheckoutCoverage, Target};
 use crate::{search::MAX_LIMIT, types::*};
 use anyhow::{ensure, Result};
+pub use cache::clear_vector_cache;
 use pgvector::Vector;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio_postgres::{Client, GenericClient, Row, Transaction};
@@ -276,6 +278,11 @@ async fn semantic_snapshot(
 ) -> Result<(Vec<(SearchResult, f64)>, SemanticCoverage)> {
     let s = schema(target.family);
     let v = Vector::from(query.to_vec());
+    if matches!(scope, SemanticScope::Checkout(hidden) if hidden.is_empty()) {
+        if let Some(page) = cache::search(tx, target, query, limit, exact).await? {
+            return Ok(page);
+        }
+    }
     let budget = (limit * 10).min(MAX_LIMIT);
     let eligible = scope.predicate();
     let usable =

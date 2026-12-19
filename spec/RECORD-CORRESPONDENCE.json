@@ -70,12 +70,12 @@
         "crates/core/src/family_store/mod.rs:421",
         "crates/core/src/family_store/mod.rs:444",
         "crates/core/src/store.rs:214",
-        "crates/core/src/worktrees/mod.rs:511",
-        "crates/core/src/worktrees/mod.rs:529",
-        "crates/core/src/worktrees/mod.rs:559",
-        "crates/core/src/worktrees/mod.rs:572",
-        "crates/core/src/worktrees/mod.rs:594",
-        "crates/core/src/worktrees/mod.rs:1405"
+        "crates/core/src/worktrees/mod.rs:512",
+        "crates/core/src/worktrees/mod.rs:530",
+        "crates/core/src/worktrees/mod.rs:560",
+        "crates/core/src/worktrees/mod.rs:573",
+        "crates/core/src/worktrees/mod.rs:595",
+        "crates/core/src/worktrees/mod.rs:1406"
       ]
     },
     "fileVersion": {
@@ -84,8 +84,8 @@
       "sites": [
         "crates/core/src/family_policy/store.rs:401",
         "crates/core/src/store.rs:215",
-        "crates/core/src/worktrees/mod.rs:1515",
-        "crates/core/src/worktrees/mod.rs:1720",
+        "crates/core/src/worktrees/mod.rs:1516",
+        "crates/core/src/worktrees/mod.rs:1721",
         "crates/core/src/worktrees/prepared.rs:212",
         "crates/core/src/worktrees/prepared.rs:218"
       ]
@@ -106,7 +106,7 @@
       "sites": [
         "crates/core/src/family_policy/store.rs:494",
         "crates/core/src/store.rs:213",
-        "crates/core/src/worktrees/mod.rs:602"
+        "crates/core/src/worktrees/mod.rs:603"
       ]
     },
     "chunk": {
@@ -120,7 +120,7 @@
         "crates/core/src/store.rs:423",
         "crates/core/src/store.rs:501",
         "crates/core/src/store.rs:517",
-        "crates/core/src/worktrees/mod.rs:1386",
+        "crates/core/src/worktrees/mod.rs:1387",
         "crates/core/src/worktrees/prepared.rs:235"
       ]
     },
@@ -149,9 +149,9 @@
       "realization": "checkout_file_versions and checkout publication metadata",
       "sites": [
         "crates/core/src/family_policy/store.rs:399",
-        "crates/core/src/worktrees/mod.rs:548",
-        "crates/core/src/worktrees/mod.rs:1484",
-        "crates/core/src/worktrees/mod.rs:1492"
+        "crates/core/src/worktrees/mod.rs:549",
+        "crates/core/src/worktrees/mod.rs:1485",
+        "crates/core/src/worktrees/mod.rs:1493"
       ]
     },
     "structuralSnapshot": {
@@ -159,8 +159,8 @@
       "realization": "checkout_structural_snapshots",
       "sites": [
         "crates/core/src/family_policy/store.rs:398",
-        "crates/core/src/worktrees/mod.rs:543",
-        "crates/core/src/worktrees/mod.rs:1392"
+        "crates/core/src/worktrees/mod.rs:544",
+        "crates/core/src/worktrees/mod.rs:1393"
       ]
     },
     "note": {
@@ -200,8 +200,8 @@
         "crates/core/src/family_policy/store.rs:400",
         "crates/core/src/owned_control.rs:44",
         "crates/core/src/store.rs:219",
-        "crates/core/src/worktrees/mod.rs:555",
-        "crates/core/src/worktrees/mod.rs:1399",
+        "crates/core/src/worktrees/mod.rs:556",
+        "crates/core/src/worktrees/mod.rs:1400",
         "crates/core/src/worktrees/prepared.rs:116",
         "crates/core/src/worktrees/prepared.rs:262"
       ]
@@ -811,103 +811,103 @@
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 511,
+      "line": 512,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 529,
+      "line": 530,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 543,
+      "line": 544,
       "table": "checkout_structural_snapshots",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 548,
+      "line": 549,
       "table": "checkout_file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 555,
+      "line": 556,
       "table": "checkout_prepared_files",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 559,
+      "line": 560,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 572,
+      "line": 573,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 594,
+      "line": 595,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 602,
+      "line": 603,
       "table": "worktree_base",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1386,
+      "line": 1387,
       "table": "chunks",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1392,
+      "line": 1393,
       "table": "checkout_structural_snapshots",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1399,
+      "line": 1400,
       "table": "checkout_prepared_files",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1405,
+      "line": 1406,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1484,
+      "line": 1485,
       "table": "checkout_file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1492,
+      "line": 1493,
       "table": "checkout_file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1515,
+      "line": 1516,
       "table": "file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1720,
+      "line": 1721,
       "table": "file_analysis_cache",
       "template": "s"
     },

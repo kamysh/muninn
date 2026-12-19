@@ -825,6 +825,54 @@ pub(super) async fn verify(target: &Target, client: &mut Client, parent: &Path) 
     assert!(found(client, &t2, "onlyone").await?.is_empty());
     let vector = vec![1.0; 32];
     while pipeline::backfill_once(client, repo.id, embedder.as_ref(), 32).await? > 0 {}
+    // Keep checkout publication fixed while a second connection edits the
+    // actual vector rows. A publication-only cache would return stale hits.
+    let mut writer = target.connect().await?;
+    let query: Vec<_> = (0..32).map(|i| (i + 1) as f32 / 17.).collect();
+    let (local, coverage, _) =
+        worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
+    assert!(!local.is_empty() && coverage.complete);
+    let ids_scores = |hits: &[(muninn_core::types::SearchResult, f64)]| {
+        hits.iter()
+            .map(|(r, score)| (r.chunk.id, score.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    let original = ids_scores(&local);
+    writer
+        .batch_execute(&format!(
+            "ALTER TABLE {s}.vector_revision RENAME TO unavailable_revision"
+        ))
+        .await?;
+    let (fallback, _, _) =
+        worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
+    assert_eq!(original, ids_scores(&fallback));
+    writer
+        .batch_execute(&format!(
+            "ALTER TABLE {s}.unavailable_revision RENAME TO vector_revision"
+        ))
+        .await?;
+    let changed = original[0].0;
+    let alter = format!("UPDATE {s}.chunks SET embedding=$1 WHERE id=$2");
+    let negative = pgvector::Vector::from(vec![-1f32; 32]);
+    let tx = writer.transaction().await?;
+    tx.execute(&alter, &[&negative, &changed]).await?;
+    tx.rollback().await?;
+    let (unchanged, _, _) =
+        worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
+    assert_eq!(original, ids_scores(&unchanged));
+    writer.execute(&alter, &[&negative, &changed]).await?;
+    let (edited, _, _) = worktrees::semantic_search_report(client, &t1, &query, 100, false).await?;
+    assert_eq!(ids_scores(&edited), original[1..]);
+    writer
+        .execute(&alter, &[&pgvector::Vector::from(vector.clone()), &changed])
+        .await?;
+    let (other, _, _) = worktrees::semantic_search_report(client, &t2, &query, 100, true).await?;
+    assert!(other
+        .iter()
+        .any(|(hit, _)| hit.chunk.content.contains("alpha")));
+    let (restored, _, _) =
+        worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
+    assert_eq!(original, ids_scores(&restored));
     let semantic = worktrees::semantic_search(client, &t1, &vector, 100).await?;
     assert!(!semantic.is_empty());
     assert!(semantic
