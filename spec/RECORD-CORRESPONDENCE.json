@@ -246,8 +246,8 @@
         "crates/core/src/cleanup.rs:144",
         "crates/core/src/owned_control.rs:199",
         "crates/core/src/owned_control.rs:229",
-        "crates/mcp/src/requests.rs:150",
-        "crates/mcp/src/requests.rs:438",
+        "crates/mcp/src/requests.rs:197",
+        "crates/mcp/src/requests.rs:613",
         "crates/core/src/owned_control.rs:260",
         "crates/core/src/owned_control.rs:280",
         "crates/core/src/owned_control.rs:345",
@@ -260,7 +260,7 @@
       "status": "mapped",
       "realization": "mcp_usage",
       "sites": [
-        "crates/mcp/src/main.rs:702"
+        "crates/mcp/src/main.rs:709"
       ]
     },
     "logFile": {
@@ -943,17 +943,17 @@
     },
     {
       "file": "crates/mcp/src/requests.rs",
-      "line": 150,
+      "line": 197,
       "table": "mcp_request_owners"
     },
     {
       "file": "crates/mcp/src/requests.rs",
-      "line": 438,
+      "line": 613,
       "table": "mcp_request_owners"
     },
     {
       "file": "crates/mcp/src/main.rs",
-      "line": 702,
+      "line": 709,
       "table": "mcp_usage"
     }
   ]

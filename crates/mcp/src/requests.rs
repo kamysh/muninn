@@ -40,6 +40,22 @@ async fn target(ctx: &SearchContext, args: &Value) -> Result<(Uuid, PathBuf, Opt
     Ok((repo.id, PathBuf::from(repo.path), None))
 }
 
+// Older registrations can be found only through the shared Git directory.
+// Use that identity for admission without broadening the note lookup keys.
+async fn note_registration(
+    ctx: &SearchContext,
+    repo: &str,
+    location: &knowledge::NoteLocation,
+) -> Result<Option<Uuid>> {
+    let path = Path::new(repo);
+    if location.family_id.is_some() || !path.is_absolute() || !path.try_exists()? {
+        return Ok(location.family_id);
+    }
+    Ok(worktrees::registered_family(&ctx.client, path)
+        .await?
+        .map(|r| r.id))
+}
+
 pub async fn search(ctx: &SearchContext, tool: &str, args: Value) -> Result<Value> {
     let id = match args.get("operation_id") {
         None => Uuid::new_v4().to_string(),
@@ -62,19 +78,45 @@ pub(super) async fn start(
     id: &str,
     mut args: Value,
 ) -> Result<Value> {
-    let arrival = Instant::now();
-    let submitted = std::time::SystemTime::now();
-    let is_search = matches!(
-        tool,
-        "search_fulltext" | "search_hybrid" | "search_semantic" | "search_structural"
-    );
-    if is_search && tool != "search_structural" {
+    let arrival = Arrival::current();
+    let submitted = arrival.wall;
+    let notes = tool == "search_knowledge";
+    let is_search = notes
+        || matches!(
+            tool,
+            "search_fulltext" | "search_hybrid" | "search_semantic" | "search_structural"
+        );
+    if tool == "search_structural" {
+        tools::validate_structural(&args)?;
+    } else if is_search && !notes {
         let params: SearchParams = serde_json::from_value(args.clone())?;
         tools::normalize_limit(params.limit)?;
     }
     let id = Uuid::parse_str(id)?.to_string();
+    let note_family = if notes {
+        let params: tools::SearchKnowledgeParams = serde_json::from_value(args.clone())?;
+        tools::normalize_limit(params.limit)?;
+        let location = knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?;
+        let registered = note_registration(ctx, &params.repo, &location).await?;
+        if registered.is_none() {
+            ensure!(
+                owned_control::mcp_request_owner(&*ctx.client, &id)
+                    .await?
+                    .is_none()
+                    && !owned_control::marker_exists(&*ctx.client, &id).await?,
+                "operation ID already used"
+            );
+            return Ok(serde_json::to_value(
+                tools::search_knowledge(ctx, params, location).await?,
+            )?);
+        }
+        registered
+    } else {
+        None
+    };
     let (family, root, git_dir) = target(ctx, &args).await?;
-    let unpublished = if is_search && git_dir.is_some() {
+    ensure!(!notes || note_family == Some(family), "note family changed");
+    let unpublished = if is_search && !notes && git_dir.is_some() {
         match worktrees::resolve(&ctx.client, &root).await {
             Ok(Some(_)) => false,
             Ok(None) => !store::get_repo_by_path(&ctx.client, &root.to_string_lossy())
@@ -96,7 +138,10 @@ pub(super) async fn start(
     } else {
         false
     };
-    args["repo"] = serde_json::to_value(root)?;
+    // NoteLocation includes the original literal path among its legacy keys.
+    if !notes {
+        args["repo"] = serde_json::to_value(root)?;
+    }
     let fields = args
         .as_object_mut()
         .context("search arguments must be an object")?;
@@ -107,8 +152,9 @@ pub(super) async fn start(
         args,
         git_dir,
     })?;
-    let mut client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search-receipt").await?;
+    let mut client = db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search-receipt")
+        .await
+        .with_context(|| format!("could not save request, retry with operation_id {id}"))?;
     let schema = store::repo_schema(family);
     let receipt_table = format!("{schema}.receipts");
     if !client
@@ -131,7 +177,8 @@ pub(super) async fn start(
         !owned_control::marker_exists(&tx, &id).await?,
         "operation ID already used"
     );
-    if owned_control::claim_mcp_request(&tx, &id, family).await? {
+    let fresh = owned_control::claim_mcp_request(&tx, &id, family).await?;
+    if fresh {
         if is_search {
             let slot=tx.query_opt(
               "SELECT n::smallint FROM generate_series(0,3) AS n
@@ -170,7 +217,7 @@ pub(super) async fn start(
     }
     // This dedicated connection bridges admission and execution. A watcher
     // cannot race a new ticket between commit and the first worker statement.
-    // Dropping the connection releases the session lock even on timeout.
+    // Dropping this connection releases the session lock, including on disconnect.
     if is_search && !blocked {
         tx.query_one(
             "SELECT pg_try_advisory_lock(hashtextextended($1, 3971))",
@@ -178,28 +225,52 @@ pub(super) async fn start(
         )
         .await?;
     }
-    tx.commit()
-        .await
-        .with_context(|| format!("save outcome unknown, retry with operation_id {id}"))?;
+    if let Err(error) = tx.commit().await {
+        // A lost acknowledgement does not prove rollback. A matching
+        // receipt on an independent connection is positive commit evidence.
+        let verified = async {
+            if owned_control::mcp_request_owner(ctx.client.as_ref(), &id).await?
+                != Some(Some(family))
+            {
+                return Ok::<_, anyhow::Error>(false);
+            }
+            Ok(
+                owned_control::read_receipt(ctx.client.as_ref(), &schema, &id)
+                    .await?
+                    .is_some_and(|saved| saved.input.as_ref() == Some(&intent)),
+            )
+        }
+        .await;
+        if !matches!(verified, Ok(true)) {
+            return Err(error)
+                .with_context(|| format!("save outcome unknown, retry with operation_id {id}"));
+        }
+        drop(client);
+        if !is_search {
+            return complete(ctx, family, &id).await;
+        }
+        client = db::connect_with_app_name(&ctx.config.database, "muninn-search-recovered-commit")
+            .await?;
+    }
     if is_search {
+        if fresh {
+            tracing::info!(%id, tool, save_ns = arrival.elapsed().as_nanos(), "search admitted");
+        }
         ensure!(
             !blocked,
             "indexing blocked by an incomplete Git operation, resume with continue_request using operation_id {id}"
         );
-        let work = execute_ticket(ctx, family, &id, &mut client);
-        let result = if unpublished {
-            // Leave room for serializing the indexing response. Cancellation
-            // drops only the attempt lock. The watcher retains the ticket.
-            match tokio::time::timeout_at(arrival + Duration::from_millis(1750), work).await {
-                Ok(result) => result,
-                Err(_) => Ok(json!({"status":"indexing","operation_id":id,"finished":false})),
-            }
-        } else {
-            // An existing view requires a real result, even for a late save.
-            work.await
-        };
-        if arrival.elapsed() > Duration::from_secs(2) {
-            tracing::warn!(%id,elapsed_ms=arrival.elapsed().as_millis(),"search exceeded the warm response budget");
+        // A first read has no page to return. Acknowledge the saved
+        // continuation immediately. Never abort an in-flight publication
+        // just because the caller's response budget ran out.
+        if unpublished && fresh {
+            let reply = json!({"status":"indexing","operation_id":id,"finished":false});
+            initial_reply(&id, fresh, &reply);
+            return Ok(reply);
+        }
+        let result = execute_ticket(ctx, family, &id, &mut client).await;
+        if let Ok(reply) = &result {
+            initial_reply(&id, fresh, reply);
         }
         return result.with_context(|| {
             format!(
@@ -336,8 +407,19 @@ async fn complete_note(
     Ok(result)
 }
 
-async fn execute(ctx: &SearchContext, tool: &str, args: Value) -> Result<Value> {
+async fn execute(ctx: &SearchContext, family: Uuid, tool: &str, args: Value) -> Result<Value> {
     let result = match tool {
+        "search_knowledge" => {
+            let params: tools::SearchKnowledgeParams = serde_json::from_value(args)?;
+            let location = knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?;
+            ensure!(
+                note_registration(ctx, &params.repo, &location).await? == Some(family),
+                "expired note search"
+            );
+            return Ok(serde_json::to_value(
+                tools::search_knowledge(ctx, params, location).await?,
+            )?);
+        }
         "search_hybrid" => tools::search_hybrid(ctx, serde_json::from_value(args)?).await?,
         "search_fulltext" => tools::search_fulltext(ctx, serde_json::from_value(args)?).await?,
         "search_semantic" => tools::search_semantic(ctx, serde_json::from_value(args)?).await?,
@@ -354,7 +436,98 @@ use muninn_core::{
     embeddings::{expected_dimension, make_backend},
 };
 use std::sync::Arc;
-use tokio::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+// All calls in a batch arrive together, before connection setup or dispatch.
+// Keep wall time only for the durable cross-process receipt.
+#[derive(Clone, Copy)]
+pub struct Arrival {
+    wall: SystemTime,
+    received: Instant,
+}
+
+tokio::task_local! {
+    static FRAME_ARRIVAL: Arrival;
+    static RECEIPTS: std::cell::RefCell<Vec<String>>;
+    static CALL_RECEIPT: std::cell::Cell<Option<String>>;
+}
+
+// Only count initial replies actually flushed to the transport. A pending
+// takeover, cancellation, retry or recovery write is not a new delivery.
+pub struct FrameReport {
+    arrival: Arrival,
+    delivered: Vec<String>,
+}
+
+impl FrameReport {
+    pub fn flushed(self) {
+        let elapsed = self.arrival.elapsed();
+        for id in self.delivered {
+            tracing::info!(%id, elapsed_ns = elapsed.as_nanos(),
+                exceeds_warm = elapsed > Duration::from_secs(2),
+                exceeds_cold = elapsed > Duration::from_secs(5),
+                "initial search reply delivered");
+        }
+    }
+}
+
+fn initial_reply(id: &str, fresh: bool, value: &Value) {
+    if fresh && value["status"] != "pending" && value["cancelled"] != true {
+        let _ = CALL_RECEIPT.try_with(|slot| slot.set(Some(id.to_owned())));
+    }
+}
+
+// Keep the ID local to one call until it has survived cancellation,
+// including cancellation during usage recording in a batch.
+pub async fn measure_call<F: std::future::Future>(call: F) -> F::Output {
+    CALL_RECEIPT
+        .scope(Default::default(), async {
+            let result = call.await;
+            if let Some(id) = CALL_RECEIPT.with(|slot| slot.take()) {
+                let _ = RECEIPTS.try_with(|rows| rows.borrow_mut().push(id));
+            }
+            result
+        })
+        .await
+}
+
+impl Arrival {
+    pub async fn measure<F: std::future::Future>(self, frame: F) -> (F::Output, FrameReport) {
+        FRAME_ARRIVAL
+            .scope(
+                self,
+                RECEIPTS.scope(Default::default(), async {
+                    let result = frame.await;
+                    let delivered = RECEIPTS.with(|rows| rows.take());
+                    (
+                        result,
+                        FrameReport {
+                            arrival: self,
+                            delivered,
+                        },
+                    )
+                }),
+            )
+            .await
+    }
+
+    pub fn now() -> Self {
+        Self {
+            received: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    pub fn current() -> Self {
+        FRAME_ARRIVAL
+            .try_with(|t| *t)
+            .unwrap_or_else(|_| Self::now())
+    }
+
+    pub fn elapsed(self) -> Duration {
+        self.received.elapsed()
+    }
+}
 
 const RETRY_MS: u64 = 500;
 
@@ -403,10 +576,12 @@ async fn execute_ticket(
     ensure!(
         owner == family
             && intent.git_dir == git_dir
-            && Some(root.as_os_str()) == intent.args["repo"].as_str().map(std::ffi::OsStr::new),
+            && (intent.tool == "search_knowledge"
+                || Some(root.as_os_str())
+                    == intent.args["repo"].as_str().map(std::ffi::OsStr::new)),
         "saved checkout changed"
     );
-    let result = execute(ctx, &intent.tool, intent.args).await?;
+    let result = execute(ctx, family, &intent.tool, intent.args).await?;
     // Serialize the publication with retirement, without pinning the
     // registration for the duration of a slow checkout build.
     tx.query_opt(
@@ -444,14 +619,17 @@ pub async fn release(client: &impl tokio_postgres::GenericClient, id: &str) -> R
 async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
     let client =
         Arc::new(db::connect_with_app_name(&cfg.database, "muninn-search-recovery").await?);
-    let ctx = Arc::new(SearchContext {
-        client: client.clone(),
-        config: cfg.clone(),
-        family_embedders: Default::default(),
-        embedder: Arc::from(make_backend(&cfg.embeddings)),
-        embedding_dim: expected_dimension(&cfg.embeddings),
-        record_usage: false,
-    });
+    let context = || {
+        Arc::new(SearchContext {
+            client: client.clone(),
+            config: cfg.clone(),
+            family_embedders: Default::default(),
+            embedder: Arc::from(make_backend(&cfg.embeddings)),
+            embedding_dim: expected_dimension(&cfg.embeddings),
+            record_usage: false,
+        })
+    };
+    let mut ctx = None;
     let mut active = std::collections::HashMap::new();
     let mut tasks = tokio::task::JoinSet::new();
     loop {
@@ -467,6 +645,9 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
             )
             .await?;
         if tickets.is_empty() && active.is_empty() {
+            // A recovery-only encoder must not remain resident for the
+            // lifetime of the watcher after the last ticket has finished.
+            ctx = None;
             worktrees::clear_vector_cache().await;
         }
         for row in tickets {
@@ -475,7 +656,7 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
             if active.contains_key(&id) {
                 continue;
             }
-            let context = ctx.clone();
+            let context = ctx.get_or_insert_with(context).clone();
             let ticket = id.clone();
             let handle = tasks.spawn(async move {
                 if let Err(error) = run_search(&context, family, &ticket).await {
@@ -495,5 +676,26 @@ pub async fn recover(cfg: GlobalConfig) {
             tracing::warn!(%error,"reconnecting search recovery");
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_completed_initial_replies_reach_the_flush_report() {
+        let (_, frame) = Arrival::now().measure(async {
+            measure_call(async { initial_reply("retry", false, &json!({})); }).await;
+            measure_call(async { initial_reply("busy-worker", true, &pending("busy-worker")); }).await;
+            measure_call(async { initial_reply("first", true, &json!({"status":"indexing"})); }).await;
+            let lost = measure_call(async {
+                initial_reply("abandoned", true, &json!({}));
+                std::future::pending::<()>().await
+            });
+            tokio::select! { biased; _ = lost => unreachable!(), _ = std::future::ready(()) => () }
+            measure_call(async { initial_reply("other", true, &json!({"results":[]})); }).await;
+        }).await;
+        assert_eq!(frame.delivered, ["first", "other"]);
     }
 }

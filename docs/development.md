@@ -206,10 +206,56 @@ the selected checkout or registered directory.
 New curated notes are shared across a registered repository family by default.
 Use checkout scope when a note applies to a single worktree. Existing literal
 path keys remain readable and unregistered paths still use literal keys.
-Code searches and registered-family note changes can take a caller-generated
+Code searches, registered note searches and registered note changes can take a caller-generated
 UUID as `operation_id`. `continue_request` uses the UUID to resume saved
 work or replay a committed response. Note changes and their finished receipts
 commit in one transaction.
+
+Registered searches share four active slots across MCP processes. A full
+queue returns retryable busy without saving a new ticket. Keep the same UUID
+when retrying an uncertain save. A first search without a published Git
+checkout returns indexing status and its UUID after commit. The watcher
+resumes the saved request, even after a disconnect. An already published
+checkout returns a page even when delivery is late. Unregistering a family
+invalidates its search IDs. Note search can save a receipt and result, so
+the tool advertises mutation even though legacy lookup remains direct.
+
+### Measuring search and recovery
+
+Run on Linux with the [release workload](../spec/Muninn/ReleaseBudget.lagda.md),
+a cached local encoder, and the same disposable database prerequisites as
+the integration suite. Finish other builds before collecting measurements.
+The following smaller diagnostic checks the runner and intentionally fails
+the release size and sample requirements.
+
+```sh
+cargo build --release --workspace --locked --offline
+cargo build --release -p muninn-mcp --example search_budget --locked --offline
+export MUNINN_REPORT_DIR="$(mktemp -d)"
+FILES=300 SAMPLES=5 DELTAS=2 MUNINN_TEST_TIMEOUT_SECONDS=1200 \
+  bash muninn-setup/test-persistence.sh "$(command -v python3)" "$PWD/muninn-setup/measure-search.py"
+target/release/examples/search_budget < "$MUNINN_REPORT_DIR"/muninn-measure-*/observations.jsonl
+```
+
+Use a new report directory per run. For the reference workload use 10,000
+files, 100 warm samples per checkout and mode, and enough independent
+100-file deltas to reach 100 overlapping admissions per cohort. Increase
+the fixture timeout accordingly. Each delta creates 1,000 new passages.
+The collector alternates checkouts across six modes while the database
+reports outstanding vectors. It restarts the watcher after an unobserved
+rename and checks publication. Inspect the emitted wire responses, timing
+ledger, process samples and child logs together.
+
+The Rust evaluator reads a single closed run. Use unique UUIDs and a shared
+monotonic nanosecond clock. An accepted row with no reply counts as a miss
+unless removal occurred by its cutoff. Optional publication and resumption
+timestamps measure a continuation separately. The isolated run assumes
+continuous external availability. Its client includes stdio transport time
+and estimates admission from the server's save duration. Polling bounds the
+observed repair interval. Group memory uses sampled proportional resident
+size and the raw log includes RSS and high-water marks. Samples can miss
+brief peaks. This is a performance check only. It does not establish the
+hardware conditions, exhaustive ranking correctness or runtime refinement.
 
 ### Current limitations
 

@@ -46,7 +46,7 @@ classify (ordinary C.searchFulltext) = profile change true
 classify (ordinary C.searchSemantic) = profile change true
 classify (ordinary C.searchStructural) = profile change true
 classify (ordinary C.recordKnowledge) = profile change true
-classify (ordinary C.searchKnowledge) = profile observe true
+classify (ordinary C.searchKnowledge) = profile change true
 classify (ordinary C.deleteKnowledge) = profile change true
 classify (ordinary C.listKnowledge) = profile observe true
 classify (admin C.inspect) = profile observe true
@@ -107,4 +107,40 @@ change-warns t with classify t
 ... | profile change x = λ _ → refl
 ... | profile setFlag x = λ ()
 
+```
+
+## Which searches reserve a ticket?
+
+A registered note search saves its intent and result even if the checkout
+has no code index yet. For example, a fifth note search competing with four
+code searches receives the same retryable busy response. Using a separate
+note queue would bypass the admission limit. A legacy key outside a family
+has no family receipt store and continues to read directly. A single MCP
+annotation must cover both routes. Losing a registration during an accepted
+request invalidates its ID and cannot redirect it to legacy notes.
+
+```agda
+import Muninn.Purpose as P
+
+data Scope : Set where
+  registered legacyNotes : Scope
+
+data Route : Set where
+  reserve direct : Route
+
+noteRoute : Scope → Route
+noteRoute registered = reserve
+noteRoute legacyNotes = direct
+
+searchWrites : ∀ m → Profile.effect (classify (ordinary (P.tool m))) ≡ change
+searchWrites P.words = refl
+searchWrites P.exact = refl
+searchWrites P.approximate = refl
+searchWrites P.hybrid = refl
+searchWrites P.structural = refl
+searchWrites P.notes = refl
+
+directOnlyOutside : ∀ s → noteRoute s ≡ direct → s ≡ legacyNotes
+directOnlyOutside registered ()
+directOnlyOutside legacyNotes _ = refl
 ```

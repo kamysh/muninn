@@ -92,7 +92,8 @@ impl Frame {
             let response = match action {
                 Action::Reply(value) => value,
                 Action::Run(request, wire, cancel) => {
-                    let task = super::handle_request(ctx, &request, wire);
+                    let task =
+                        super::requests::measure_call(super::handle_request(ctx, &request, wire));
                     if let Some(cancel) = cancel {
                         tokio::select! {
                             biased;

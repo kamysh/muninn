@@ -56,12 +56,13 @@ async fn main() -> anyhow::Result<()> {
             result = lines.next_line(), if !input_closed => result?,
             result = requests.join_next(), if !requests.is_empty() => {
                 if let Some(result) = result {
-                    let response: Option<serde_json::Value> = result?;
+                    let (response, report): (Option<serde_json::Value>, requests::FrameReport) = result?;
                     if let Some(response) = response {
                         let mut out = serde_json::to_string(&response)?;
                         out.push('\n');
                         writer.write_all(out.as_bytes()).await?;
                         writer.flush().await?;
+                        report.flushed();
                     }
                 }
                 continue;
@@ -81,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
             continue;
         };
 
+        let arrival = requests::Arrival::now();
         let frame = session.parse(&line);
         if frame.needs_database() && ctx.as_ref().is_none_or(|c| c.client.is_closed()) {
             match connect_context(&cfg, Arc::clone(&embedder), embedding_dim).await {
@@ -92,7 +94,11 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         let request_context = ctx.clone();
-        requests.spawn(async move { frame.respond(request_context.as_deref()).await });
+        requests.spawn(async move {
+            arrival
+                .measure(frame.respond(request_context.as_deref()))
+                .await
+        });
     }
 
     Ok(())
@@ -241,14 +247,15 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "search_knowledge",
-                            "annotations": Effect::Observe.annotations(),
-                            "description": "Hybrid search over family notes and checkout-local notes visible from the requested repository or worktree.",
+                            "annotations": Effect::Change.annotations(),
+                            "description": "Hybrid search over visible family and checkout notes. Registered searches save a resumable ticket and result. Legacy path keys read directly.",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
                                     "query": {"type": "string"},
                                     "repo":  {"type": "string", "description": "Repository path or worktree path used to select visible notes."},
-                                    "limit": {"type": "integer"}
+                                    "limit": {"type": "integer"},
+                                    "operation_id": {"type": "string", "format": "uuid", "description": operation_desc}
                                 },
                                 "required": ["query", "repo"]
                             }
@@ -518,7 +525,7 @@ async fn handle_request(
 
             let repo_hint = extract_repo_hint(&args);
             let query_hint = extract_query_hint(&args);
-            let started = std::time::Instant::now();
+            let started = requests::Arrival::current();
             let result = dispatch_tool(ctx, tool_name, args).await;
             match result {
                 Ok(content) => {
@@ -740,11 +747,7 @@ async fn dispatch_tool(
             let resp = tools::record_knowledge(ctx, params).await?;
             Ok(serde_json::to_value(resp)?)
         }
-        "search_knowledge" => {
-            let params: tools::SearchKnowledgeParams = serde_json::from_value(args)?;
-            let resp = tools::search_knowledge(ctx, params).await?;
-            Ok(serde_json::to_value(resp)?)
-        }
+        "search_knowledge" => requests::search(ctx, "search_knowledge", args).await,
         "delete_knowledge" => {
             let params: tools::DeleteKnowledgeParams = serde_json::from_value(args)?;
             let resp = tools::delete_knowledge(ctx, params).await?;
@@ -805,15 +808,14 @@ fn advertised_effects_cover_every_tool() {
         let name = tool["name"].as_str().unwrap();
         assert!(seen.insert(name));
         let (read, repeat) = match name {
-            "search_knowledge" | "list_knowledge" | "inspect_policy" | "check_policy"
-            | "inspect_status" | "preflight_family" => (true, true),
+            "list_knowledge" | "inspect_policy" | "check_policy" | "inspect_status"
+            | "preflight_family" => (true, true),
             "pause_family" | "resume_family" => (false, true),
-            "search_hybrid" | "search_fulltext" | "search_semantic" | "search_structural"
-            | "record_knowledge" | "delete_knowledge" | "apply_policy" | "register_family"
-            | "start_family" | "reindex_family" | "cancel_work" | "unregister_family"
-            | "forget_repository" | "recreate_index" | "convert_directory" | "continue_request" => {
-                (false, false)
-            }
+            "search_knowledge" | "search_hybrid" | "search_fulltext" | "search_semantic"
+            | "search_structural" | "record_knowledge" | "delete_knowledge" | "apply_policy"
+            | "register_family" | "start_family" | "reindex_family" | "cancel_work"
+            | "unregister_family" | "forget_repository" | "recreate_index"
+            | "convert_directory" | "continue_request" => (false, false),
             _ => panic!("unclassified tool {name}"),
         };
         assert_eq!(
