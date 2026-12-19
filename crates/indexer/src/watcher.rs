@@ -248,6 +248,31 @@ pub async fn watch_repo(
     Ok(())
 }
 
+// Index selection is independent. Keep the periodic audit authoritative
+// even for generated files explicitly included by a family policy.
+fn watch_directories(root: &std::path::Path) -> impl Iterator<Item = PathBuf> {
+    ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || (entry.file_type().is_some_and(|ty| ty.is_dir())
+                    && !matches!(
+                        entry.file_name().to_str(),
+                        Some(".direnv" | "target" | "node_modules")
+                    ))
+        })
+        .build()
+        .filter_map(|entry| match entry {
+            Ok(entry) if entry.file_type().is_some_and(|ty| ty.is_dir()) => Some(entry.into_path()),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!("directory watch discovery failed: {error}");
+                None
+            }
+        })
+}
+
 /// A family watcher watches available worktrees and Git administrative changes.
 /// Periodic discovery catches creation/removal and retries suspended checkouts.
 #[allow(clippy::too_many_arguments)]
@@ -301,25 +326,40 @@ async fn watch_family(
     loop {
         // Install watches before scanning so edits during reconciliation are
         // queued for another pass. Failed/missing roots will be retried.
-        if let Some(git) = muninn_core::repo_resolver::discover_git_checkout(&root).await? {
-            let entries = muninn_core::repo_resolver::list_git_worktrees(&git.common_dir).await?;
-            let mut live = std::collections::HashSet::new();
-            for path in entries
-                .into_iter()
-                .map(|e| e.path)
-                .chain(std::iter::once(git.common_dir))
+        let refresh = watched.is_empty()
+            || audit.next <= tokio::time::Instant::now()
+            || changed
+                .as_ref()
+                .is_none_or(|paths| paths.iter().any(|p| p.is_dir() || watched.contains(p)));
+        if refresh {
+            let roots = if let Some(git) =
+                muninn_core::repo_resolver::discover_git_checkout(&root).await?
             {
-                if path.is_dir() {
-                    live.insert(path.clone());
-                    if !watched.contains(&path) {
-                        match watcher.watch(&path, RecursiveMode::Recursive) {
-                            Ok(()) => {
-                                watched.insert(path);
-                            }
-                            Err(e) => {
-                                tracing::warn!("cannot watch {}: {}", path.display(), e);
-                                overflow.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
+                muninn_core::repo_resolver::list_git_worktrees(&git.common_dir)
+                    .await?
+                    .into_iter()
+                    .map(|e| e.path)
+                    .chain(std::iter::once(git.common_dir))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![root.clone()]
+            };
+            let mut live = std::collections::HashSet::new();
+            for path in roots
+                .iter()
+                .filter(|root| root.is_dir())
+                .flat_map(|p| watch_directories(p))
+            {
+                if !live.insert(path.clone()) {
+                    continue;
+                }
+                if !watched.contains(&path) {
+                    match watcher.watch(&path, RecursiveMode::NonRecursive) {
+                        Ok(()) => {
+                            watched.insert(path);
+                        }
+                        Err(e) => {
+                            tracing::warn!("cannot watch {}: {}", path.display(), e);
                         }
                     }
                 }
@@ -332,10 +372,6 @@ async fn watch_family(
                     false
                 }
             });
-        }
-        if watched.is_empty() {
-            watcher.watch(&root, RecursiveMode::Recursive)?;
-            watched.insert(root.clone());
         }
         let git_family = muninn_core::repo_resolver::discover_git_checkout(&root)
             .await?
@@ -421,6 +457,27 @@ async fn watch_family(
 #[cfg(test)]
 mod audit_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_watches_stay_inside_physical_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        for name in [
+            "src/nested",
+            ".git/refs",
+            ".direnv/flake-inputs",
+            "target/debug",
+            "node_modules/pkg",
+        ] {
+            std::fs::create_dir_all(root.path().join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), root.path().join("alias")).unwrap();
+        let dirs: Vec<_> = watch_directories(root.path()).collect();
+        assert_eq!(dirs.len(), 5);
+        assert!(dirs.contains(&root.path().join("src/nested")));
+        assert!(dirs.contains(&root.path().join(".git/refs")));
+    }
 
     #[test]
     fn audit_deadline_survives_events_and_failed_audits() {

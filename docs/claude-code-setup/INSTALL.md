@@ -50,6 +50,104 @@ codex mcp list
 This configures a local process, not a remote HTTP service. See the
 [official Codex MCP instructions](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
+### Run all Muninn tools without Codex prompts
+
+On installation and every upgrade, verify the executable with
+`codex mcp get muninn`. If you trust this server with full unattended access,
+back up `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`). Merge the
+[per-tool settings](https://developers.openai.com/codex/config-reference/)
+below into it. Update existing tables in place and substitute your registration
+name for `muninn` if it differs. Leave the global approval policy, sandbox
+and other servers alone.
+
+**All 24 tools can run without confirmation across projects using this config.**
+This includes deleting notes, forgetting a repository and changing indexing
+policy. A first code search can index an authorized worktree. A continuation
+can finish a saved deletion. Hosted embeddings can send text to the configured
+provider. The safety hints in `tools/list` describe possible effects independently
+of these permissions.
+
+```toml
+[mcp_servers.muninn.tools.search_hybrid]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.search_fulltext]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.search_semantic]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.search_structural]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.record_knowledge]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.search_knowledge]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.delete_knowledge]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.list_knowledge]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.inspect_policy]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.check_policy]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.apply_policy]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.preflight_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.register_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.start_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.reindex_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.pause_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.resume_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.cancel_work]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.inspect_status]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.unregister_family]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.forget_repository]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.recreate_index]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.convert_directory]
+approval_mode = "approve"
+
+[mcp_servers.muninn.tools.continue_request]
+approval_mode = "approve"
+```
+
+Compare the configured names with the upgraded server's `tools/list`. Add a
+table for each new tool to maintain full access. A missing override can cause
+Codex to reject a call before it reaches Muninn when prompts are disabled.
+Start a fresh Codex session and search for a known symbol. Verify changes to
+data only against a disposable installation. To undo this setup, restore the
+previous Muninn tool tables from the backup and start a fresh session.
+
 ### Claude Code
 
 Inspect with `claude mcp list` and `claude mcp get muninn`. For a new registration:

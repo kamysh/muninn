@@ -9,6 +9,14 @@ implementation; historical proposal/status records remain under `docs/plans/`.
 The [reading guide](../SPEC-READING-GUIDE.md) links to the literate modules by
 operation, along with their Rust adapters and tests.
 
+## Application guarantees
+
+Read [Purpose](Muninn/Purpose.lagda.md) first. The [source inventory](Muninn/SourceInventory.lagda.md)
+defines the independent denominator. [Service](Muninn/Service.lagda.md)
+proves refinement, and [Dispatcher](Muninn/Dispatcher.lagda.md) requires
+evidence for every path before a system can dispatch. Verification of this
+contract and certification of a specific implementation are separate.
+
 ## Current implementation in brief
 
 The application uses one schema per family, managed through Kryzhen. Checkouts
@@ -281,12 +289,9 @@ prove transition semantics; crash injection and the final audit remain #53/#54.
 
 ## Proof-carrying dispatcher
 
-`Dispatcher` is the only executable entry into the closed catalog: a request
-can execute only by carrying the proof instance its operation requires
-(outcome goal, preservation frame and the complete interruption/retry contract,
-all independently fixed). There is no raw-script constructor, local editing has
-no executable state, and every executable state provably carries its
-registration and full instance. See [the dispatcher contract](DISPATCHER.md).
+The dispatcher requires both local database contracts and system-wide
+evidence over raw histories. It excludes local editor actions from database
+dispatch. See [the dispatcher contract](DISPATCHER.md).
 Catalog/coverage consistency is enforced mechanically by the three catalog
 checkers (#48–#50); Rust correspondence and the final audit remain #52–#54.
 

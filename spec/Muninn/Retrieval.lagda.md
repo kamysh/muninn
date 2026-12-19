@@ -17,6 +17,8 @@ mode. The adapter supplies actual Postgres postings and vector decoding.
 -- Actual text/vector matches, explicit coverage and exact/approximate outcomes.
 module Muninn.Retrieval where
 import Muninn.OwnedState as O
+import Muninn.Purpose as P
+import Muninn.Types as T
 import Muninn.StoredPolicy as Policy
 import Muninn.ContentViews as Content
 import Muninn.PublishedViews as Published
@@ -26,15 +28,15 @@ import Muninn.RetrievalNumerics as Numeric
 import Muninn.RetrievalCorpus as Corpus
 import Muninn.RetrievalText as Text
 import Muninn.RetrievalSelection as Select
-open import Data.Bool using (Bool; true)
+open import Data.Bool using (Bool; true; false)
 open import Data.Nat using (ℕ; _≤_; _<_)
 open import Data.Nat.Properties using (≤-trans)
-open import Data.List using (List; length)
+open import Data.List using (List; length; map; [])
 open import Data.List.Membership.Propositional using (_∈_)
 open import Data.Maybe using (Maybe; just)
 open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String using (String)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; subst; sym; trans)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; subst; sym; trans; cong)
 
 -- The catalog keeps search content opaque; the retrieval boundary binds the
 -- query text, page limit and precision flag for the selected checkout. That
@@ -48,7 +50,9 @@ module Family (family checkout pointer : ℕ) (world : O.World)
   (decodeConsistent : ∀ key text → Content.Consistent
     (Corpus.candidate (O.family family) profile decode key text) world)
   (query : String) (limit : ℕ) (pageCap : limit ≤ 1000) (exact : Bool)
-  (english : Text.Engine) where
+  (english : Text.Engine) (limits : P.Limits) (positiveLimit : 0 < limit)
+  (identify : T.FilePath → ℕ → P.Hit)
+  (injective : ∀ a b x y → identify a x ≡ identify b y → a ≡ b × x ≡ y) where
   module Source = Corpus.Family family checkout pointer world policy viewsValid filesValid profile decode decodeConsistent
   module Hit = Source.Hit
 
@@ -109,7 +113,11 @@ and each evaluated candidate needs a valid positive cosine score.
 Approximate search may rank a smaller candidate pool. Exact search must
 compare every eligible semantic candidate and cannot omit a nearer match
 or leave a partly filled page when eligible matches remain. Both modes
-respect the page limit of 1,000 results.
+respect the page limit of 1,000 results. A smaller pool can save work,
+but an empty pool used to satisfy every ordering condition. Compare its
+page with the exhaustive ranking under a fixed positive recall target.
+Use a lossless identity for each path and chunk pair so equal chunks in
+two files cannot inflate recall. Exact lookup remains a safe fallback.
 
 ```agda
   module Semantic (input : QueryVector) (inventory : Source.Inventory) where
@@ -129,6 +137,10 @@ respect the page limit of 1,000 results.
               Numeric.Evaluation queryValues (V.Value.values (Source.Semantic.value ready))
             items : List Candidate
             complete : ∀ candidate → Selection.Present candidate items
+    identity : Candidate → P.Hit
+    identity c = identify (Hit.path (Candidate.hit c)) (Hit.key (Candidate.hit c))
+    exhaustive : Universe → List P.Hit
+    exhaustive u = map identity (Selection.ordered (Universe.items u))
     record Response (universe : Universe) : Set where
       field pool : List Candidate
             selectedFromUniverse : ∀ candidate → candidate ∈ pool → Selection.Present candidate (Universe.items universe)
@@ -138,6 +150,12 @@ respect the page limit of 1,000 results.
             topInPool : Selection.Top limit pool results
             exactTop : exact ≡ true → Selection.Top limit (Universe.items universe) results
             coverageSummary : Source.Summary inventory
+            quality : exact ≡ false → P.Approx limits limit (exhaustive universe) (map identity results)
+    approximateUseful : ∀ universe (r : Response universe) → exact ≡ false →
+      exhaustive universe ≢ [] → Response.results r ≢ []
+    approximateUseful u r mode matches empty =
+      P.useful (Response.quality r mode) positiveLimit matches
+        (cong (map identity) empty)
     bounded : ∀ universe (response : Response universe) → length (Response.results response) ≤ 1000
     bounded universe response = ≤-trans (Selection.Top.bounded (Response.topInPool response)) pageCap
     exactHasNoOmittedNearerMatch : ∀ universe (response : Response universe) →

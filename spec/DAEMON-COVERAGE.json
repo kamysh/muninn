@@ -77,9 +77,10 @@
       ".select": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       "notify::recommended_watcher": {"count": 1, "targets": ["job:watchBatch"]},
       "pipeline::index_repo": {"count": 1, "targets": ["job:reconcileFamily"]},
-      "tokio::time::Instant::now": {"count": 4, "targets": ["job:watchBatch", "job:reconcileFamily"]},
+      "tokio::time::Instant::now": {"count": 5, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       "tokio::time::sleep": {"count": 2, "targets": ["job:watchBatch"]},
       "tokio::time::sleep_until": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
+      "watch_directories": {"count": 1, "targets": ["job:watchBatch"]},
       "worktrees::AuditCache::default": {"count": 1, "targets": ["job:reconcileFamily"]},
       "worktrees::AuditCache::reconcile": {"count": 1, "targets": ["job:reconcileFamily"]}
     },

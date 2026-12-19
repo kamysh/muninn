@@ -124,6 +124,26 @@ async fn connect_context(
     })
 }
 
+// Muninn.McpAnnotations covers the strongest effect of any legal call.
+// All routes can resolve a checkout on disk. Usage telemetry is independent.
+#[derive(Clone, Copy)]
+enum Effect {
+    Observe,
+    Change,
+    SetFlag,
+}
+
+impl Effect {
+    fn annotations(self) -> serde_json::Value {
+        serde_json::json!({
+            "readOnlyHint": matches!(self, Self::Observe),
+            "destructiveHint": !matches!(self, Self::Observe),
+            "idempotentHint": !matches!(self, Self::Change),
+            "openWorldHint": true,
+        })
+    }
+}
+
 fn catalog() -> &'static serde_json::Value {
     static CATALOG: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     CATALOG.get_or_init(||{
@@ -134,6 +154,7 @@ fn catalog() -> &'static serde_json::Value {
                     "tools": [
                         {
                             "name": "search_hybrid",
+                            "annotations": Effect::Change.annotations(),
                             "description": format!("Semantic + fulltext hybrid search over indexed repos. {walk_suffix}"),
                             "inputSchema": {
                                 "type": "object",
@@ -149,6 +170,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "search_fulltext",
+                            "annotations": Effect::Change.annotations(),
                             "description": format!("Tokenized full-text keyword search, not literal substring or regex matching. {walk_suffix}"),
                             "inputSchema": {
                                 "type": "object",
@@ -164,6 +186,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "search_semantic",
+                            "annotations": Effect::Change.annotations(),
                             "description": format!("Vector similarity search. {walk_suffix}"),
                             "inputSchema": {
                                 "type": "object",
@@ -180,6 +203,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "search_structural",
+                            "annotations": Effect::Change.annotations(),
                             "description": format!("Use definition for an exact symbol name or find name-based related-symbol candidates, not compiler-verified bindings. For Git checkouts, call resolution prefers matches in the caller file, keeping ties; otherwise it keeps checkout-wide matches. Verify paths and source. {walk_suffix}"),
                             "inputSchema": {
                                 "type": "object",
@@ -198,6 +222,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "record_knowledge",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Store a curated knowledge item shared across a registered family by default. Choose checkout scope for a local note. Provide 'id' to update a visible item.",
                             "inputSchema": {
                                 "type": "object",
@@ -216,6 +241,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "search_knowledge",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "Hybrid search over family notes and checkout-local notes visible from the requested repository or worktree.",
                             "inputSchema": {
                                 "type": "object",
@@ -229,6 +255,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "delete_knowledge",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Delete a visible knowledge item by its UUID and repository path. A legacy path-keyed item can still be deleted using just its UUID.",
                             "inputSchema": {
                                 "type": "object",
@@ -242,6 +269,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "list_knowledge",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "List notes visible from the selected repository or worktree, most recently updated first.",
                             "inputSchema": {
                                 "type": "object",
@@ -253,6 +281,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "inspect_policy",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "Inspect the current stored policy and effective configuration for a registered family.",
                             "inputSchema": {
                                 "type": "object",
@@ -264,6 +293,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "check_policy",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "Validate a policy draft without writing anything.",
                             "inputSchema": {
                                 "type": "object",
@@ -275,6 +305,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "apply_policy",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Apply a validated policy draft atomically.",
                             "inputSchema": {
                                 "type": "object",
@@ -286,6 +317,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "preflight_family",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "Creation defaults and advice for an unregistered directory.",
                             "inputSchema": {
                                 "type": "object",
@@ -297,6 +329,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "register_family",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Register a directory with a frozen creation policy.",
                             "inputSchema": {
                                 "type": "object",
@@ -308,6 +341,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "start_family",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Authorize indexing for a registered family.",
                             "inputSchema": {
                                 "type": "object",
@@ -319,6 +353,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "reindex_family",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Run the foreground index for a registered family.",
                             "inputSchema": {
                                 "type": "object",
@@ -330,6 +365,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "pause_family",
+                            "annotations": Effect::SetFlag.annotations(),
                             "description": "Pause indexing while preserving accepted work.",
                             "inputSchema": {
                                 "type": "object",
@@ -341,6 +377,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "resume_family",
+                            "annotations": Effect::SetFlag.annotations(),
                             "description": "Resume paused indexing.",
                             "inputSchema": {
                                 "type": "object",
@@ -352,6 +389,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "cancel_work",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Cancel accepted work for one operation; committed results stay.",
                             "inputSchema": {
                                 "type": "object",
@@ -363,6 +401,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "inspect_status",
+                            "annotations": Effect::Observe.annotations(),
                             "description": "The family's registration, indexing and usage snapshot.",
                             "inputSchema": {
                                 "type": "object",
@@ -374,6 +413,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "unregister_family",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Retire a family and remove its derived code index. Preserve its settings and curated notes.",
                             "inputSchema": {
                                 "type": "object",
@@ -385,6 +425,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "forget_repository",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Delete a registered or retired family, its index, settings and owned curated notes.",
                             "inputSchema": {
                                 "type": "object",
@@ -396,6 +437,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "recreate_index",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Clear derived code and note vectors, then set a new embedding profile. Preserve family identity, note text, and other settings.",
                             "inputSchema": {
                                 "type": "object",
@@ -414,6 +456,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "convert_directory",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Keep a registered directory usable after it becomes a Git repository.",
                             "inputSchema": {
                                 "type": "object",
@@ -430,6 +473,7 @@ fn catalog() -> &'static serde_json::Value {
                         },
                         {
                             "name": "continue_request",
+                            "annotations": Effect::Change.annotations(),
                             "description": "Resume saved work or return the saved result for an operation ID.",
                             "inputSchema": {
                                 "type": "object",
@@ -752,4 +796,34 @@ async fn dispatch_tool(
         .await?),
         other => Err(anyhow::anyhow!("unknown tool: {}", other)),
     }
+}
+
+#[test]
+fn advertised_effects_cover_every_tool() {
+    let mut seen = std::collections::BTreeSet::new();
+    for tool in catalog()["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(seen.insert(name));
+        let (read, repeat) = match name {
+            "search_knowledge" | "list_knowledge" | "inspect_policy" | "check_policy"
+            | "inspect_status" | "preflight_family" => (true, true),
+            "pause_family" | "resume_family" => (false, true),
+            "search_hybrid" | "search_fulltext" | "search_semantic" | "search_structural"
+            | "record_knowledge" | "delete_knowledge" | "apply_policy" | "register_family"
+            | "start_family" | "reindex_family" | "cancel_work" | "unregister_family"
+            | "forget_repository" | "recreate_index" | "convert_directory" | "continue_request" => {
+                (false, false)
+            }
+            _ => panic!("unclassified tool {name}"),
+        };
+        assert_eq!(
+            tool["annotations"],
+            serde_json::json!({
+                "readOnlyHint": read, "destructiveHint": !read,
+                "idempotentHint": repeat, "openWorldHint": true
+            }),
+            "{name}"
+        );
+    }
+    assert_eq!(seen.len(), 24);
 }

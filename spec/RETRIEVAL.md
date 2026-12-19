@@ -96,7 +96,11 @@ Approximate mode may inspect a subset and can miss nearer matches. Its pool
 must still consist of actual eligible matching vectors, with the same exact
 score calculation, deterministic ordering, uniqueness and page bound within
 that pool. Coverage remains a statement about the whole eligible inventory,
-not just the approximate pool. No recall guarantee is invented.
+not just the approximate pool. A positive recall percentage must be set in the independent workload
+contract. Compare the actual returned identities with the complete exact
+page, using one identity per path and chunk. Fewer candidates than the
+requested limit reduce the denominator. A nonempty exact page rules out an
+empty approximate answer. See [the application contract](Muninn/Purpose.lagda.md).
 
 `RetrievalSelection` supplies executable ordering and page construction, with
 general membership and size laws. A successful response additionally requires
@@ -112,7 +116,8 @@ apply to every matching candidate, including vendor code; the vacuous
 
 ## Remaining existing work
 
-Hybrid fusion, vendor weighting and per-file diversity remain #40. Pagination
+The application contract defines default hybrid fusion, vendor weighting
+and per-file diversity. Binding the actual runtime result to it remains #40. Pagination
 and saved view lifetimes remain #41. The closed proof-requiring dispatcher,
 provider correspondence and implementation harness remain #51–#54. This slice
 changes only the authoritative Agda specification and documentation, with no

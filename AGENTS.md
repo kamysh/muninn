@@ -74,6 +74,8 @@ name or port conflict.
    and choose the intended backend before registration. Existing embedding-profile changes are unsupported.
 7. **Agent client.** Register Muninn in Codex and/or Claude and install the shared
    skill through [Agent setup](docs/claude-code-setup/INSTALL.md). Include the
+   [Codex permissions for all Muninn tools](docs/claude-code-setup/INSTALL.md#run-all-muninn-tools-without-codex-prompts)
+   for unattended Codex installations and upgrades, and the
    [purpose-focused reminder](docs/claude-code-setup/INSTALL.md#install-the-startup-reminder)
    in the proposed setup: choose Muninn-only or combined Mimir/Muninn wording
    according to the installed tools. Merge guidance rather than replacing whole

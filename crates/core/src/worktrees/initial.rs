@@ -53,7 +53,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         if selected_path(selection, &path) {
             // The existing scanner traverses initialized submodules.
             if index_entry.starts_with(b"160000 ") {
-                return scan(&cold, root, selection).await;
+                return scan(None, &cold, root, selection).await;
             }
             candidates.insert(path);
         }
@@ -66,7 +66,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         if selected_path(selection, &path) {
             // Git reports a nested repository as one untracked directory.
             if entry.ends_with(b"/") {
-                return scan(&cold, root, selection).await;
+                return scan(None, &cold, root, selection).await;
             }
             candidates.insert(path);
         }
@@ -75,7 +75,7 @@ pub(super) async fn read(root: &Path, selection: &Selection) -> Result<Scan> {
         .iter()
         .any(|path| super::symlinks::has_alias(root, path, true))
     {
-        return scan(&cold, root, selection).await;
+        return scan(None, &cold, root, selection).await;
     }
     let paths: Vec<_> = candidates
         .into_iter()
