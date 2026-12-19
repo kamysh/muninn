@@ -15,6 +15,49 @@ use uuid::Uuid;
 type Candidates = HashMap<(String, Vec<u8>, i16, bool, Option<String>), Vec<(Uuid, String)>>;
 const FILES_PER_COMMIT: usize = 32;
 
+// A published version is immutable. Compare its exact text in a bounded
+// batch before dropping the filesystem buffer, including on revalidation.
+pub(super) async fn release_matches(
+    published: Option<super::Published<'_>>,
+    files: &mut [SourceFile],
+) -> Result<()> {
+    let Some(super::Published {
+        client,
+        target,
+        previous,
+    }) = published
+    else {
+        return Ok(());
+    };
+    let ids: Vec<_> = files
+        .iter()
+        .filter(|f| f.source.is_some())
+        .filter_map(|f| previous.get(&f.path).copied())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let s = schema(target.family);
+    let rows=client.query(&format!("SELECT v.id,v.path,v.content_hash,v.tier,c.source,
+        COALESCE(v.structured,octet_length(c.source)<=1048576),v.chunk_revision
+        FROM {s}.file_versions v JOIN {s}.file_content_cache c ON c.file_version=v.id WHERE v.id=ANY($1)"),&[&ids]).await?;
+    for row in rows {
+        let path: &str = row.try_get(1)?;
+        if let Some(f) = files.iter_mut().find(|f| f.path == path) {
+            if previous.get(path) == Some(&row.try_get::<_, Uuid>(0)?)
+                && f.hash == row.try_get::<_, &[u8]>(2)?
+                && f.tier.as_i16() == row.try_get::<_, i16>(3)?
+                && f.structured == row.try_get::<_, bool>(5)?
+                && f.chunk_revision() == row.try_get::<_, Option<&str>>(6)?
+                && f.source.as_deref() == Some(row.try_get::<_, &str>(4)?)
+            {
+                f.source = None;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn prepare(
     client: &mut Client,
     target: &Target,

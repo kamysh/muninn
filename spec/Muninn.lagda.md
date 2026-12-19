@@ -1,5 +1,11 @@
 # How the Muninn specification fits together
 
+Start with [the eight application goals](Muninn/Purpose.lagda.md).
+[Source inventory](Muninn/SourceInventory.lagda.md) sets the coverage
+denominator. [Service](Muninn/Service.lagda.md) proves that the lower-level
+rules imply all eight goals. [Dispatch](Muninn/Dispatcher.lagda.md) checks
+whole histories, including interruption and idle time.
+
 Checking this file checks the imported model. The imports bring together
 contracts for repository identity, policy, file selection, indexing, search,
 and recovery. The [reading guide](../SPEC-READING-GUIDE.md) starts from an
@@ -34,6 +40,8 @@ request. See [the implementation boundary](README.md).
 --   Muninn.Knowledge     — KnowledgeItem, validity invariants, family scoping
 --   Muninn.Concurrency   — advisory-lock mutex (re-exports AdvisoryLock), watcher eviction
 module Muninn where
+import Muninn.Purpose
+import Muninn.WatchResources
 
 import Muninn.SymlinkTraversal
 import Muninn.SymlinkSelection
@@ -101,8 +109,19 @@ import Muninn.SnapshotPreparation
 import Muninn.PublishedViews
 import Muninn.OwnedState
 import Muninn.Catalog
+import Muninn.McpAnnotations
 import Muninn.CatalogSources
 import Muninn.Dispatcher
+import Muninn.IndexScope
+import Muninn.SearchScheduler
+import Muninn.SearchStore
+import Muninn.AdmissionProof
+import Muninn.RegistryProof
+import Muninn.ReferenceSearch
+import Muninn.Capacity
+import Muninn.SearchContinuation
+import Muninn.ReleaseBudget
+import Data.Nat
 import Muninn.CLIInterrupt
 import Muninn.DaemonWake
 import Muninn.PolicyCleanupFollowupRun
@@ -176,4 +195,111 @@ open import Muninn.Registration public
 open import Muninn.Cli          public
 open import Muninn.Knowledge    public
 open import Muninn.Concurrency  public
+```
+
+## What every dispatch must establish
+
+The theorem ranges over all registered requests, reference observations,
+systems and raw paths. The caller supplies a dispatch, never a separate
+claim that the eight goals hold. The dispatcher requires system-wide
+evidence before constructing any dispatch.
+
+```agda
+module Guarantees sources reference readView observe system where
+  module D = Muninn.Dispatcher.Machine sources reference readView observe system
+  module P = Muninn.Purpose
+
+  application : ∀ {limits path tick request} →
+    D.Dispatched limits path tick request → P.Purpose limits reference (D.trace path)
+  application = D.enforced
+
+  includingSilence : ∀ {limits} → D.Certified limits →
+    ∀ path → D.Raw path → P.Purpose limits reference (D.trace path)
+  includingSilence = D.everyExecution
+```
+
+### One failing path is enough
+
+A counterexample on any raw path rules out dispatch on **every** path of
+the same system under the same contract. A successful retry cannot erase
+an earlier violation. In particular, after the discovery, publication and
+repair deadlines, any still missing vector for a continuously eligible
+passage with available dependencies rules out certification. The passage
+is chosen from the source scan, including when its database row is missing.
+
+```agda
+  import Data.Empty as Empty
+  import Data.Nat as N
+  import Data.Maybe as M
+  import Data.List.Membership.Propositional as Member
+  import Relation.Binary.PropositionalEquality as Eq
+  import Muninn.SourceInventory as I
+
+  excludesDispatch : ∀ {limits bad} → D.Raw bad →
+    (P.Purpose limits reference (D.trace bad) → Empty.⊥) →
+    ∀ {path tick request} → D.Dispatched limits path tick request → Empty.⊥
+  excludesDispatch {bad = bad} raw fails (D.read _ _ certified _ _) =
+    fails (includingSilence certified bad raw)
+  excludesDispatch {bad = bad} raw fails (D.run _ certified _ _) =
+    fails (includingSilence certified bad raw)
+
+  vectorDue : ∀ {l} → D.Certified l → ∀ path → D.Raw path →
+    ∀ a b c f n →
+    (a N.+ 300000 N.+ P.Limits.build l N.+ P.Limits.repair l) N.≤ b →
+    P.Stable reference c a b →
+    I.Selected (sources c (P.Reference.revision reference b c)) f →
+    n Member.∈ I.Source.passages f →
+    P.During a b (λ u → P.Reference.obstacle reference u c (I.key P.vector n) Eq.≡ M.nothing) →
+    P.View.item (readView (path b) c) (I.key P.vector n) Eq.≡ P.ready
+  vectorDue certified path raw a b c f n due stable selected occurrence clear =
+    P.Recovery.repairs (P.Purpose.m5 (includingSilence certified path raw))
+      a b c _ due stable
+      (I.Binding.includes (D.Certified.inventory certified) c _ _
+        (I.vectorOf f n selected occurrence)) clear
+```
+
+## Local release evaluation
+
+Use the same evidence and limits for all queries, including those resumed
+after publication. The admission proofs need no assumption that the
+registry works. Construct the certificate from the [transition proof](Muninn/RegistryProof.lagda.md)
+and cohort evidence for the supplied system. An implementation cannot provide its own reference
+page, vector denominator or queue length to this evaluation.
+
+Check [admission and deadline accounting](Muninn/AdmissionProof.lagda.md)
+against the [committed ticket](Muninn/SearchStore.lagda.md). Execution
+does not depend on passing a benchmark. A search saved after the
+deadline must still produce an answer unless removal intervenes. The
+same execution refutes certification. The result module additionally
+requires successful checks for every execution of the proposed system.
+
+```agda
+module LocalRelease (facts : Muninn.ReferenceSearch.Evidence)
+                    (environment : Muninn.Purpose.Reference)
+                    (backlog : Data.Nat.ℕ) readView external registry initialWorld adapter where
+  module P = Muninn.Purpose
+  module B = Muninn.ReleaseBudget
+  module W = B.Workload facts environment
+  module R = W.Comparison
+  module Certification = Muninn.RegistryProof.Local facts environment backlog readView external registry initialWorld adapter
+  system = Certification.Proof.system
+  observe = Certification.Proof.observe
+  module D = Muninn.Dispatcher.Machine (Muninn.ReferenceSearch.Evidence.scans facts)
+    R.reference readView observe system
+  module G = Guarantees (Muninn.ReferenceSearch.Evidence.scans facts)
+    R.reference readView observe system
+
+  -- Exercise the dispatcher even if the release score is a failure.
+  module Execution (steps : Certification.Proof.Induction) (path : D.History) (raw : D.Raw path) where
+    module Checked = Certification.Proof.Prefix steps path raw
+    open Checked.A public using
+      (complete; lateCommit; resume; isolation; coverage; retrieval; freshness; recovery; economy; honest)
+    open Checked public using (lateRejects)
+
+  module Result (steps : Certification.Proof.Induction)
+                (samples : ∀ path raw → Certification.Proof.Prefix.Sample steps path raw) where
+    module Verified = Certification.Apply steps samples
+    guarantee : ∀ path → D.Raw path →
+      P.Purpose (B.limits backlog) R.reference (D.trace path)
+    guarantee = Verified.allEight
 ```

@@ -33,7 +33,7 @@ open import Data.String using (String)
 open import Data.List using ([])
 open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Product using (_×_; _,_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
 
 -- The locator adapter resolves the selected checkout; when it cannot, the
 -- request retains its query and asks the agent for enough context.
@@ -55,24 +55,36 @@ The model tracks whether a published view exists, whether its freshness was
 verified, whether files are still pending, and whether Git operations have
 suspended updates. A current report requires an observed file inventory
 matching the selected checkout's published view. The filesystem and Git
-adapter must justify that observation.
+adapter must justify that observation. A report used to carry a function
+chosen inside the evidence itself. It could just copy the published map,
+including a deleted path. Index freshness by the independently captured scan
+instead. Staleness needs a differing path. Without a scan neither claim is
+available. Availability is derived from storage even during a conflict.
 
 ```agda
 -- The checkout observation supplies freshness and pending-file facts; report
 -- all of them, including a stale or partial view during a Git operation.
 -- A current report requires an observed inventory matching the published view.
-record ObservedInventory {baselines : W.Baselines} (world : Storage.World baselines) (selected : W.Checkout) : Set where
-  field observed : FilePath → Maybe W.FileEntry
-        matches : ∀ path → observed path ≡ Storage.viewsOf world (W.Checkout.id selected) path
+-- The independent scan is fixed BEFORE a report is chosen. A caller that
+-- has no scan can only report unverified freshness.
+Scan = FilePath → Maybe W.FileEntry
 
-data Freshness {baselines : W.Baselines} (world : Storage.World baselines) (selected : W.Checkout) : Set where
-  unverified observedStale : Freshness world selected
-  observedCurrent : ObservedInventory world selected → Freshness world selected
+data Freshness {baselines : W.Baselines} (world : Storage.World baselines)
+               (selected : W.Checkout) : Maybe Scan → Set where
+  unverified : Freshness world selected nothing
+  observedStale : ∀ {scan : Scan} path →
+    scan path ≢ Storage.viewsOf world (W.Checkout.id selected) path →
+    Freshness world selected (just scan)
+  observedCurrent : ∀ {scan : Scan} snapshot →
+    world (W.Checkout.id selected) ≡ just snapshot →
+    (∀ path → scan path ≡ Storage.viewsOf world (W.Checkout.id selected) path) →
+    Freshness world selected (just scan)
 
-record Coverage {baselines : W.Baselines} (world : Storage.World baselines) (selected : W.Checkout) : Set where
+record Coverage {baselines : W.Baselines} (world : Storage.World baselines)
+                (selected : W.Checkout) (scan : Maybe Scan) : Set where
   constructor coverage
   field available : Bool
-        freshness : Freshness world selected
+        freshness : Freshness world selected scan
         partial gitSuspended : Bool
 
 gitBlocked : Index.GitState → Bool
@@ -80,26 +92,20 @@ gitBlocked Index.Settled = false
 gitBlocked Index.Operating = true
 gitBlocked Index.Conflicted = true
 
-report : ∀ {baselines} {world : Storage.World baselines} {selected} →
-  Bool → Freshness world selected → Bool → Index.GitState → Coverage world selected
-report false freshness pending git = coverage false unverified pending (gitBlocked git)
-report true freshness pending git = coverage true freshness pending (gitBlocked git)
-
 availability : ∀ {baselines} → Storage.World baselines → W.Checkout → Bool
 availability world selected with world (W.Checkout.id selected)
 ... | nothing = false
 ... | just snapshot = true
 
-coverageFor : ∀ {baselines} (world : Storage.World baselines) (selected : W.Checkout) →
-  Freshness world selected → Bool → Index.GitState → Coverage world selected
-coverageFor world selected freshness pending git = report (availability world selected) freshness pending git
+coverageFor : ∀ {baselines} (world : Storage.World baselines) (selected : W.Checkout)
+  {scan} → Freshness world selected scan → Bool → Index.GitState → Coverage world selected scan
+coverageFor world selected freshness pending git =
+  coverage (availability world selected) freshness pending (gitBlocked git)
 
-reportedAvailability : ∀ {baselines} {world : Storage.World baselines} {selected}
-  available (freshness : Freshness world selected) pending git →
-  Coverage.available (report available freshness pending git) ≡ available
-reportedAvailability false freshness pending git = refl
-reportedAvailability true freshness pending git = refl
-
+reportedAvailability : ∀ {baselines} (world : Storage.World baselines) selected
+  {scan} (freshness : Freshness world selected scan) pending git →
+  Coverage.available (coverageFor world selected freshness pending git) ≡ availability world selected
+reportedAvailability world selected freshness pending git = refl
 ```
 
 ## Keep the query and checkout across interruptions
@@ -164,8 +170,25 @@ availability and scheduling of the underlying work.
 
 A completed search can legitimately find no matching files. A checkout
 without a published view has yet to search its files, so the request
-remains unresolved until the view exists or the caller supplies a missing
-prerequisite. The query is still available when that prerequisite is met.
+remains unresolved until the view exists, a missing prerequisite is
+supplied or the user removes the repository. While the registration
+survives, the saved query remains available.
+
+[Removal](SearchRemoval.lagda.md) takes effect at commit. Unregistering
+and forgetting both end queued and indexing searches immediately.
+For example, removing a family with four pending searches lets the next
+batch allocate those slots again. Looking up an old ID returns expired
+even if the user later registers the same path. A failed removal leaves
+all four requests in place.
+
+For an authorized search, arrange or reuse the job and return indexing
+status with a continuation ID within the original deadline. The transport
+call can close. For example, if indexing takes a minute and the query has
+a two-second budget, the caller receives the ID within two seconds.
+Publication triggers the saved search without another admission decision.
+Reconnecting with the ID retrieves the same work. The [service](Service.lagda.md)
+checks both packets and [dispatch](Dispatcher.lagda.md) requires both
+deliveries. An empty result is possible only after reading a published view.
 
 ```agda
 data Action : Set where

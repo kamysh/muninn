@@ -353,6 +353,9 @@ automatically and share the policy. Non-Git directories are independent families
 
 ## 7. Connect and verify the agent
 
+For unattended use, configure [Codex permissions for all Muninn tools](claude-code-setup/INSTALL.md#run-all-muninn-tools-without-codex-prompts)
+and verify them in a fresh session.
+
 Follow [Agent setup](claude-code-setup/INSTALL.md) for **Codex or Claude Code**,
 including MCP registration, the shared usage skill and the
 [purpose-focused startup reminder](claude-code-setup/INSTALL.md#install-the-startup-reminder).

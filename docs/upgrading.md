@@ -85,7 +85,9 @@ for those binaries.
 6. Verify service logs, registered families, saved policies and known-term searches
    in both the primary checkout and a linked worktree. Reconnect the MCP clients
    and check tool availability. Update the [agent guidance](claude-code-setup/INSTALL.md)
-   when interfaces or behavior changed.
+   when interfaces or behavior changed. For unattended Codex use,
+   reconcile the [Codex permissions for all Muninn tools](claude-code-setup/INSTALL.md#run-all-muninn-tools-without-codex-prompts)
+   with the upgraded catalogue and test in a fresh session.
 
 Read-only `config PATH --json`, check and preflight deliberately **do not migrate**;
 `schema_not_ready` from them is not permission to edit migration history. Use the

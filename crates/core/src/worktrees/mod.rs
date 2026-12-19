@@ -769,7 +769,15 @@ fn io_path(error: &ignore::Error) -> Option<&Path> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Published<'a> {
+    client: &'a Client,
+    target: &'a Target,
+    previous: &'a BTreeMap<String, Uuid>,
+}
+
 async fn scan(
+    published: Option<Published<'_>>,
     cache: &audit::Checkout,
     root: &Path,
     selection: &crate::family_policy::runtime::Selection,
@@ -826,14 +834,20 @@ async fn scan(
     } else {
         crate::git_ignore::check_native(root, &paths).await?
     };
+    let mut start = 0;
     for (rel, ignored) in paths.iter().zip(ignored) {
         if selection.classify_with_git(rel, false, ignored) == pipeline::Decision::Drop {
             continue;
         }
         if let Some(file) = observe_file(cache, root, selection, rel, &mut scan)? {
             scan.files.push(file);
+            if scan.files.len() - start == 32 {
+                prepared::release_matches(published, &mut scan.files[start..]).await?;
+                start = scan.files.len();
+            }
         }
     }
+    prepared::release_matches(published, &mut scan.files[start..]).await?;
     scan.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(scan)
 }
@@ -1227,7 +1241,17 @@ async fn reconcile_checkout_pass(
     } else if initial_linked {
         initial::read(&target.root, &selection).await?
     } else {
-        scan(cache, &target.root, &selection).await?
+        scan(
+            Some(Published {
+                client,
+                target,
+                previous: &previous,
+            }),
+            cache,
+            &target.root,
+            &selection,
+        )
+        .await?
     };
     let files = &observed.files;
     let scanned = started.elapsed();
@@ -1314,7 +1338,17 @@ async fn reconcile_checkout_pass(
             return Ok(false);
         }
     } else if view_changed {
-        let after = scan(cache, &target.root, &selection).await?;
+        let after = scan(
+            Some(Published {
+                client: tx.client(),
+                target,
+                previous: &previous,
+            }),
+            cache,
+            &target.root,
+            &selection,
+        )
+        .await?;
         ensure!(
             same_scan(&observed, &after),
             "files changed during indexing; retaining previous index"

@@ -1,6 +1,17 @@
 # Reading the Muninn specification
 
-Start with the operation you want to understand. Each topic explains the
+Start with [the eight application guarantees](spec/Muninn/Purpose.lagda.md).
+Follow the [source inventory](spec/Muninn/SourceInventory.lagda.md),
+[inventory decision](spec/Muninn/InventoryDecision.lagda.md),
+[reference ranking](spec/Muninn/ReferenceSearch.lagda.md),
+[capacity proof](spec/Muninn/Capacity.lagda.md),
+[admission](spec/Muninn/Admission.lagda.md),
+[search clock](spec/Muninn/SearchClock.lagda.md),
+[search continuation](spec/Muninn/SearchContinuation.lagda.md),
+[release targets](spec/Muninn/ReleaseBudget.lagda.md),
+[service refinement](spec/Muninn/Service.lagda.md) and
+[dispatcher](spec/Muninn/Dispatcher.lagda.md) to see how they constrain
+an execution. Then select an operation below. Each topic explains the
 behavior before the Agda declarations and proofs that state its guarantees.
 The links in each topic lead to the requirements, Rust code, and available
 implementation checks.
