@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    tokio::spawn(muninn_mcp::requests::recover(cfg.clone()));
     tracing::info!("muninn-index started — watching all repos registered in the database");
 
     // Map from repo_id to the running watcher task handle and the exclude

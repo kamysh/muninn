@@ -626,6 +626,9 @@ async fn verify_first_structural_query(expanded: bool) -> Result<()> {
             > 0
     );
     ensure!(exact["results"] == approximate["results"]);
+    if !expanded {
+        verify_search_recovery(&context, &linked).await?;
+    }
     check_note_receipts(&mut context, &fixture).await?;
     let mut client = Arc::try_unwrap(context.client)
         .map_err(|_| anyhow::anyhow!("test client is still shared"))?;
@@ -801,5 +804,87 @@ async fn check_note_receipts(context: &mut SearchContext, fixture: &Path) -> Res
     let compacted = dispatch_tool(context, "continue_request", json!({"operation_id": id})).await?;
     ensure!(compacted["resumed"] == false);
     ensure!(compacted.get("result").is_none());
+    Ok(())
+}
+
+// Simulate four client workers losing their connections after saving a ticket.
+// Hold the actual worker locks until the admission and overload checks finish.
+async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<()> {
+    for limit in [0, -1, muninn_core::search::MAX_LIMIT + 1] {
+        let invalid = Uuid::new_v4().to_string();
+        let result = dispatch_tool(
+            ctx,
+            "search_semantic",
+            json!({"repo":checkout,"query":"alpha","limit":limit,"operation_id":invalid}),
+        )
+        .await;
+        ensure!(result.is_err());
+        ensure!(
+            muninn_core::owned_control::mcp_request_owner(&*ctx.client, &invalid)
+                .await?
+                .is_none()
+        );
+    }
+    let mut holder = db::connect(&ctx.config.database).await?;
+    let tx = holder.transaction().await?;
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let id = Uuid::new_v4().to_string();
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 3971))",
+            &[&id],
+        )
+        .await?;
+        let reply = dispatch_tool(
+            ctx,
+            "search_structural",
+            json!({"repo":checkout,"symbol":"alpha","relation":"definition","operation_id":id}),
+        )
+        .await?;
+        ensure!(
+            reply["finished"] == false && reply["operation_id"] == id,
+            "unexpected admission: {reply}"
+        );
+        ids.push(id);
+    }
+    let busy = dispatch_tool(
+        ctx,
+        "search_fulltext",
+        json!({"repo":checkout,"query":"alpha"}),
+    )
+    .await?;
+    ensure!(busy["accepted"] == false && busy["status"] == "busy" && busy["retryable"] == true);
+    let cancel = dispatch_tool(
+        ctx,
+        "cancel_work",
+        json!({"repo":checkout,"operation_id":ids[0]}),
+    )
+    .await?;
+    ensure!(cancel["cancelled"] == true);
+    let reply = dispatch_tool(
+        ctx,
+        "search_fulltext",
+        json!({"repo":checkout,"query":"alpha"}),
+    )
+    .await?;
+    ensure!(reply.get("results").is_some(), "slot not released: {reply}");
+    tx.rollback().await?;
+    let recovery = tokio::spawn(muninn_mcp::requests::recover(ctx.config.clone()));
+    let drained=tokio::time::timeout(std::time::Duration::from_secs(30),async{
+        loop {
+            let outstanding:i64=ctx.client.query_one("SELECT count(*) FROM mcp_request_owners WHERE search_slot IS NOT NULL AND operation_id=ANY($1)",&[&ids]).await?.get(0);
+            if outstanding==0 {return Ok::<_,anyhow::Error>(());}
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await;
+    recovery.abort();
+    drained.context("watcher failed to finish abandoned searches")??;
+    for id in &ids[1..] {
+        let page = dispatch_tool(ctx, "continue_request", json!({"operation_id":id})).await?;
+        ensure!(
+            page["finished"] == true && page["result"]["symbols"].is_array(),
+            "missing saved result: {page}"
+        );
+    }
     Ok(())
 }

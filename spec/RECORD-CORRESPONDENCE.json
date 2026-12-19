@@ -246,6 +246,8 @@
         "crates/core/src/cleanup.rs:144",
         "crates/core/src/owned_control.rs:199",
         "crates/core/src/owned_control.rs:229",
+        "crates/mcp/src/requests.rs:150",
+        "crates/mcp/src/requests.rs:438",
         "crates/core/src/owned_control.rs:260",
         "crates/core/src/owned_control.rs:280",
         "crates/core/src/owned_control.rs:345",
@@ -938,6 +940,16 @@
       "line": 262,
       "table": "checkout_prepared_files",
       "template": "s"
+    },
+    {
+      "file": "crates/mcp/src/requests.rs",
+      "line": 150,
+      "table": "mcp_request_owners"
+    },
+    {
+      "file": "crates/mcp/src/requests.rs",
+      "line": 438,
+      "table": "mcp_request_owners"
     },
     {
       "file": "crates/mcp/src/main.rs",

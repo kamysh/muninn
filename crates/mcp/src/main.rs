@@ -1,8 +1,8 @@
 mod admin;
 mod protocol;
+use muninn_mcp::requests;
+use muninn_mcp::tools;
 use protocol::{success, Wire};
-mod requests;
-mod tools;
 
 use clap::Parser;
 
@@ -149,7 +149,7 @@ fn catalog() -> &'static serde_json::Value {
     CATALOG.get_or_init(||{
             let walk_suffix = "Supply 'repo' (absolute checkout/directory path) or 'cwd' (a directory inside it); 'repo' takes precedence. Git worktrees resolve through Git and registered families; directory roots through database registration. A first search can register and index a new linked worktree when its family already permits indexing. Subsequent searches use that checkout's last completed index; incomplete Git operations retain it.";
             let cwd_desc = "Directory inside the target checkout or registered directory. Used when 'repo' is absent; no configuration marker is needed.";
-            let operation_desc = "Caller-generated UUID. Supply it before a search if you need to resume it after disconnecting.";
+            let operation_desc = "Optional UUID. Supply it for recovery after disconnect. Otherwise the server generates one. Use continue_request with the returned operation_id for indexing or pending status. Busy means no admission, retry after retry_after_ms.";
         serde_json::json!({
                     "tools": [
                         {

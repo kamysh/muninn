@@ -318,6 +318,7 @@ mod migration_tests {
                     "receipt-markers",
                     "knowledge-family-scopes",
                     "mcp-request-owners",
+                    "shared-search-slots",
                 ],
             ),
             (
