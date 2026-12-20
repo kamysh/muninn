@@ -48,9 +48,17 @@ psql_test() {
         PGPASSFILE="$fixture/pgpass" PGCONNECT_TIMEOUT=2 \
         psql -X -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5451 -U postgres "$@"
 }
+# The release corpus, indexes, transient sort files and WAL exceed the
+# small integration fixture. These limits only apply to PostgreSQL.
+pg_memory=1g
+pg_data=512m
+if [[ ${2:-} == "$repo/muninn-setup/measure-search.py" && ${FILES:-10000} == 10000 ]]; then
+    pg_memory=8g
+    pg_data=6g
+fi
 docker create --name "$name" --cidfile "$fixture/container-id" \
-    --label "muninn.persistence-test=$nonce" --user 999:999 --memory 1g \
-    --tmpfs /var/lib/postgresql/data:rw,size=512m,uid=999,gid=999,mode=0700 \
+    --label "muninn.persistence-test=$nonce" --user 999:999 --memory "$pg_memory" \
+    --tmpfs /var/lib/postgresql/data:rw,size="$pg_data",uid=999,gid=999,mode=0700 \
     --publish 127.0.0.1:5451:5432 \
     --mount "type=bind,src=$fixture/admin-password,dst=/run/admin-password,readonly" \
     --entrypoint /bin/bash "$image" -c '

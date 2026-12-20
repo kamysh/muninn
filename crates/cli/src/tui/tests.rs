@@ -1063,6 +1063,8 @@ async fn persistence() -> anyhow::Result<()> {
         "disposable credential mount required"
     );
     let mut backend = Database {
+        mutation_id: None,
+        retry: None,
         client,
         config,
         path: root.clone(),
@@ -1116,6 +1118,12 @@ async fn persistence() -> anyhow::Result<()> {
         "revision_conflict"
     );
     let error = backend.save(&draft).await.unwrap_err();
+    let retry = backend.retry.clone().unwrap();
+    assert_eq!(
+        backend.save(&draft).await.unwrap_err().code,
+        "revision_conflict"
+    );
+    assert_eq!(backend.retry.as_ref(), Some(&retry));
     assert_eq!(error.code, "revision_conflict");
     assert_eq!(
         backend.start(&draft).await.unwrap_err().code,

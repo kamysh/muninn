@@ -99,6 +99,12 @@ pub async fn authorize(
     store::notify_repos_changed(tx.client())
         .await
         .map_err(|_| PolicyError::new("database_error", "cannot notify indexer"))?;
+    crate::mutation::seal(
+        &tx,
+        Some(view.family_id),
+        &json!({"authorized":true,"family_id":view.family_id,"revision":view.revision}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(updated)
 }

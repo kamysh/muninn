@@ -1,3 +1,21 @@
+# From an operation to the code that handles it
+
+A source assignment names where to begin checking the operation. Several
+operations can share a function. For example, a policy check and a policy
+inspection both enter the read-only CLI handler, but only the check consumes
+a proposed policy. Counting function names alone would lose that distinction.
+
+The MCP session admits initialization, discovery and notifications before
+tool dispatch. A saved search has two routes. A connected caller enters
+through its tool and the watcher enters through request recovery. Assigning
+recovery to family registration would miss a disconnected caller entirely.
+
+Reclaiming excluded content follows publication. A version still referenced
+by another checkout or prepared file must survive. Retirement of a missing
+family is logical removal. It does not authorize erasing knowledge or dropping
+a schema. These distinctions are why the jobs have separate entries.
+
+```agda
 {-# OPTIONS --safe #-}
 -- Exhaustive source assignments are not implementation-correspondence proofs.
 -- Missing entries stay explicit and cannot be mistaken for runnable handlers.
@@ -11,7 +29,7 @@ open import Data.List using (List; []; _∷_)
 open import Data.Product using (_,_)
 
 data Source : Set where
-  cliMain cliReadonly cliWrites cliRemoval tuiMain tuiBackend tuiGlobal mcpMain mcpTools mcpAdmin indexerMain watcher diagnostics database familyStore familyPreparation resolver worktrees pipeline store knowledgeStore : Source
+  cliMain cliReadonly cliWrites cliRemoval tuiMain tuiBackend tuiGlobal mcpMain mcpRequests mcpProtocol mcpTools mcpAdmin indexerMain watcher diagnostics database familyStore familyPreparation resolver worktrees pipeline store knowledgeStore : Source
 
 path : Source → String
 path cliMain = "crates/cli/src/main.rs"
@@ -22,6 +40,8 @@ path tuiMain = "crates/cli/src/tui/mod.rs"
 path tuiBackend = "crates/cli/src/tui/backend.rs"
 path tuiGlobal = "crates/cli/src/tui/global.rs"
 path mcpMain = "crates/mcp/src/main.rs"
+path mcpRequests = "crates/mcp/src/requests.rs"
+path mcpProtocol = "crates/mcp/src/protocol.rs"
 path mcpTools = "crates/mcp/src/tools.rs"
 path mcpAdmin = "crates/mcp/src/admin.rs"
 path indexerMain = "crates/indexer/src/main.rs"
@@ -43,7 +63,7 @@ record Site : Set where
 
 data Coverage : Set where
   sourceRecorded : Site → Coverage
-  missing : Site → ℕ → Coverage
+
 
 cliSite : CliLeaf → Site
 cliSite initAssignments = site cliMain "handle_init"
@@ -124,13 +144,13 @@ jobCoverage reconcileFamily = sourceRecorded (site worktrees "reconcile_family")
 jobCoverage reconcileCheckout = sourceRecorded (site worktrees "reconcile_requested_checkout")
 jobCoverage watchBatch = sourceRecorded (site watcher "watch_repo")
 jobCoverage analyzeFile = sourceRecorded (site pipeline "index_file")
-jobCoverage publishCheckout = sourceRecorded (site worktrees "reconcile_requested_checkout")
+jobCoverage publishCheckout = sourceRecorded (site worktrees "reconcile_checkout_pass")
 jobCoverage embedCode = sourceRecorded (site pipeline "backfill_once")
-jobCoverage embedNote = missing (site knowledgeStore "upsert") 43
-jobCoverage reclaimExcluded = missing (site worktrees "garbage_collect") 25
-jobCoverage reclaimRetired = missing (site familyStore "retire_if_missing") 33
+jobCoverage embedNote = sourceRecorded (site knowledgeStore "retry_note")
+jobCoverage reclaimExcluded = sourceRecorded (site worktrees "garbage_collect")
+jobCoverage reclaimRetired = sourceRecorded (site familyStore "retire_if_missing")
 jobCoverage handoff = sourceRecorded (site store "unlock")
-jobCoverage recoverOperation = missing (site familyStore "reserve_family") 21
+jobCoverage recoverOperation = sourceRecorded (site mcpRequests "recover")
 jobCoverage recordUsage = sourceRecorded (site mcpMain "record_usage")
 jobCoverage appendLog = sourceRecorded (site mcpMain "init_logging")
 jobCoverage pruneLogs = sourceRecorded (site mcpMain "prune_log_dir")
@@ -150,11 +170,11 @@ controlCoverage startup binary = sourceRecorded (mainSite binary)
 controlCoverage shutdown binary = sourceRecorded (mainSite binary)
 controlCoverage help (binary , args) = sourceRecorded (mainSite binary)
 controlCoverage version binary = sourceRecorded (mainSite binary)
-controlCoverage initializeMcp protocol = sourceRecorded (site mcpMain "handle_request")
-controlCoverage listTools input = sourceRecorded (site mcpMain "handle_request")
-controlCoverage notification input = sourceRecorded (site mcpMain "handle_request")
+controlCoverage initializeMcp protocol = sourceRecorded (site mcpProtocol "admit")
+controlCoverage listTools input = sourceRecorded (site mcpProtocol "admit")
+controlCoverage notification input = sourceRecorded (site mcpProtocol "admit")
 controlCoverage openEditor (editor , location) = sourceRecorded (editorSite editor)
-controlCoverage interrupt input = missing (site cliMain "run_foreground_index") 52
+controlCoverage interrupt input = sourceRecorded (site cliMain "run_foreground_index")
 
 coverage : Request → Coverage
 coverage (user adapter input) = userCoverage adapter
@@ -181,3 +201,21 @@ outcomeIssues concurrency = 44 ∷ 45 ∷ []
 outcomeIssues observability = 47 ∷ []
 outcomeIssues interface = 48 ∷ 49 ∷ 50 ∷ []
 outcomeIssues metadata = 49 ∷ 50 ∷ []
+
+```
+
+## Every request has a source
+
+The catalog includes local editor events as well as operations that can
+persist state. A missing marker cannot inhabit Coverage. Deleting a case
+makes Agda reject the corresponding total function. This checks the domain
+of the mapping. The Rust source checks separately inspect the destinations.
+
+```agda
+open import Data.Product using (Σ)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+
+located : ∀ request → Σ Site (λ s → coverage request ≡ sourceRecorded s)
+located request with coverage request
+... | sourceRecorded s = s , refl
+```

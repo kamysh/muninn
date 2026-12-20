@@ -499,7 +499,13 @@ pub async fn record_knowledge(
         return Ok(serde_json::from_value(result)?);
     }
     let prepared = prepare_note(ctx, params).await?;
-    write_note(ctx.client.as_ref(), prepared).await
+    let mut client = db::connect(&ctx.config.database).await?;
+    let tx = client.transaction().await?;
+    let family = prepared.location.family_id;
+    let result = write_note(&tx, prepared).await?;
+    muninn_core::mutation::seal(&tx, family, &serde_json::to_value(&result)?).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub(super) struct PreparedNote {
@@ -644,13 +650,21 @@ pub async fn delete_knowledge(
             .await;
     }
     let id = Uuid::parse_str(&params.id)?;
-    let deleted = if let Some(repo) = params.repo {
+    let mut client = db::connect(&ctx.config.database).await?;
+    let tx = client.transaction().await?;
+    let (deleted, family) = if let Some(repo) = params.repo {
         let location = knowledge::NoteLocation::resolve(&ctx.client, &repo).await?;
-        knowledge::delete_scoped(ctx.client.as_ref(), &location, id).await?
+        (
+            knowledge::delete_scoped(&tx, &location, id).await?,
+            location.family_id,
+        )
     } else {
-        knowledge::delete(&ctx.client, id).await?
+        (knowledge::delete(&tx, id).await?, None)
     };
-    Ok(serde_json::json!({ "deleted": deleted }))
+    let result = serde_json::json!({"deleted":deleted});
+    muninn_core::mutation::seal(&tx, family, &result).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub async fn list_knowledge(ctx: &SearchContext, repo_path: &str) -> Result<serde_json::Value> {

@@ -1,5 +1,6 @@
 use anyhow::Result;
-use model2vec_rs::model::StaticModel;
+mod potion;
+use potion::Potion;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -104,19 +105,14 @@ impl EmbeddingBackend for OpenAIBackend {
 
 // ── Local (model2vec static embeddings) ───────────────────────────────────────
 //
-// potion-base-32M: distilled static token embeddings (a token→vector table +
-// mean pool, no transformer forward pass). ~150 µs/chunk on CPU, ~280× faster
-// than the previous BGE/ONNX backend, pure-Rust deps (no ONNX runtime). Lower
-// contextual quality than a transformer but ample for code search, and fast
-// enough to index everything (deps included).
-
+// Both search and recovery use the same file-backed model and tokenizer.
 const LOCAL_MODEL: &str = "minishlab/potion-base-32M";
 const LOCAL_DIM: usize = 512;
 
 pub struct LocalBackend {
     // Outer Mutex serialises first-time init (model download). After init,
-    // StaticModel::encode takes &self, so no per-call lock is needed.
-    model: Mutex<Option<Arc<StaticModel>>>,
+    // Potion::encode takes &self, so no per-call lock is needed.
+    model: Mutex<Option<Arc<Potion>>>,
     cache_dir: Option<PathBuf>,
 }
 
@@ -138,7 +134,7 @@ impl LocalBackend {
         }
     }
 
-    fn init_model(&self) -> Result<Arc<StaticModel>> {
+    fn init_model(&self) -> Result<Arc<Potion>> {
         let mut guard = self
             .model
             .lock()
@@ -146,21 +142,8 @@ impl LocalBackend {
         if let Some(ref m) = *guard {
             return Ok(Arc::clone(m));
         }
-        // model2vec (via hf-hub) honours HF_HUB_CACHE; route cache_dir through it.
-        if let Some(ref dir) = self.cache_dir {
-            // SAFETY: env writes are only safe single-threaded; init_model holds
-            // the outer Mutex, so no concurrent reader exists in our path.
-            unsafe {
-                std::env::set_var("HF_HUB_CACHE", dir);
-            }
-        }
-        tracing::info!(
-            "initialising local embedding model ({LOCAL_MODEL}, {LOCAL_DIM} dims) — \
-             downloading on first use, please wait"
-        );
-        // normalize=true so cosine similarity works directly on the output.
-        let model = StaticModel::from_pretrained(LOCAL_MODEL, None, Some(true), None)
-            .map_err(|e| anyhow::anyhow!("model2vec init failed: {:#}", e))?;
+        tracing::info!("initialising local embedding model ({LOCAL_MODEL}, {LOCAL_DIM} dims)");
+        let model = Potion::open(self.cache_dir.clone())?;
         let model = Arc::new(model);
         *guard = Some(Arc::clone(&model));
         Ok(model)
@@ -176,7 +159,7 @@ impl EmbeddingBackend for LocalBackend {
             }
             let model = self.init_model()?;
             let embeddings = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<f32>>> {
-                Ok(model.encode(&texts))
+                model.encode(&texts)
             })
             .await
             .map_err(|e| anyhow::anyhow!("local embeddings task failed: {}", e))??;

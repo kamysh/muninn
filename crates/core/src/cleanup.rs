@@ -78,10 +78,10 @@ pub async fn run_batch(client: &mut Client, schema: &str, task: &CleanupTask) ->
     let rows = tx
         .execute(
             &format!(
-                "DELETE FROM {chunks} WHERE id = ANY($1) \
+                "DELETE FROM {chunks} AS candidate WHERE candidate.id = ANY($1) \
                  AND file_version IS NULL AND NOT (in_base) \
-                 AND NOT EXISTS (SELECT 1 FROM {readers} r WHERE id = ANY(r.references)) \
-                 AND NOT EXISTS (SELECT 1 FROM {work} w WHERE id = ANY(w.captured_ids))",
+                 AND NOT EXISTS (SELECT 1 FROM {readers} r WHERE candidate.id = ANY(r.references)) \
+                 AND NOT EXISTS (SELECT 1 FROM {work} w WHERE candidate.id = ANY(w.captured_ids))",
                 chunks = qualified(schema, "chunks"),
                 readers = qualified(schema, "active_readers"),
                 work = qualified(schema, "accepted_work"),

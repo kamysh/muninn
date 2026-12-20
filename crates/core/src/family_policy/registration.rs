@@ -118,6 +118,7 @@ async fn reserve(
             recovering: false,
         }
     };
+    crate::mutation::pin(&tx, reservation.family.id).await?;
     tx.commit().await?;
     Ok(reservation)
 }
@@ -254,12 +255,13 @@ where
     let context = readonly::resolve(&tx, path).await?;
     let mut data = context.document();
     let (policy, defaults) = context.policy_and_defaults();
-    tx.commit().await?;
-    drop(prepared);
     data["family_created"] = json!(reservation.created);
     data["recovered_registration"] = json!(reservation.recovering);
     data["registration_complete"] = json!(true);
     data["reconciliation_scheduled"] = json!(false);
+    crate::mutation::seal(&tx, Some(id), &data).await?;
+    tx.commit().await?;
+    drop(prepared);
     // A post-commit inventory failure is a diagnostic on a successful receipt,
     // never a claim that registration rolled back.
     let report = tokio::task::spawn_blocking(move || {

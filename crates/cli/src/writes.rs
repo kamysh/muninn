@@ -1,14 +1,16 @@
 //! Explicit JSON writes; dispatched separately from legacy migration startup.
 use crate::readonly::{enrich_credentials, error};
+use muninn_core::mutation::{intent, Attempt};
 use muninn_core::{
     config::GlobalConfig,
     db,
     family_policy::{self as policy, ApplyRequest},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{io::Read, path::Path};
+use uuid::Uuid;
 
-pub async fn apply(path: &Path) -> policy::Result<Value> {
+pub async fn apply(path: &Path, id: Option<Uuid>) -> policy::Result<Value> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -27,12 +29,20 @@ pub async fn apply(path: &Path) -> policy::Result<Value> {
             "cannot connect using global Muninn configuration",
         )
     })?;
-    let mut data = policy::apply_path(&mut client, path, &request).await?;
+    let attempt = Attempt::begin(
+        &cfg.database,
+        id.unwrap_or_else(Uuid::new_v4),
+        intent("apply_policy", path, json!(request)),
+    )
+    .await?;
+    let mut data = attempt
+        .run(policy::apply_path(&mut client, path, &request))
+        .await?;
     enrich_credentials(&mut data, &cfg, false)?;
     Ok(data)
 }
 
-pub async fn add(path: &Path, with_input: bool) -> policy::Result<Value> {
+pub async fn add(path: &Path, with_input: bool, id: Option<Uuid>) -> policy::Result<Value> {
     let input = if with_input {
         let mut input = String::new();
         std::io::stdin()
@@ -54,26 +64,36 @@ pub async fn add(path: &Path, with_input: bool) -> policy::Result<Value> {
             "cannot connect using global Muninn configuration",
         )
     })?;
-    let mut data = policy::registration::add_with_creation(
-        &mut client,
-        || db::connect_for_preparation(&cfg.database),
-        path,
-        input.as_ref(),
-        |root| {
-            let policy = match input.as_ref() {
-                Some(request) => request.policy.clone(),
-                None => policy::policy_from_global(
-                    root.file_name()
-                        .unwrap_or(root.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                    &cfg,
-                )?,
-            };
-            Ok((policy, policy::defaults_from_global(&cfg)?))
-        },
+    db::run_migrations(&mut client)
+        .await
+        .map_err(|_| error("database_error", "cannot prepare registration"))?;
+    let attempt = Attempt::begin(
+        &cfg.database,
+        id.unwrap_or_else(Uuid::new_v4),
+        intent("register_family", path, json!(input)),
     )
     .await?;
+    let mut data = attempt
+        .run(policy::registration::add_with_creation(
+            &mut client,
+            || db::connect_for_preparation(&cfg.database),
+            path,
+            input.as_ref(),
+            |root| {
+                let policy = match input.as_ref() {
+                    Some(request) => request.policy.clone(),
+                    None => policy::policy_from_global(
+                        root.file_name()
+                            .unwrap_or(root.as_os_str())
+                            .to_string_lossy()
+                            .into_owned(),
+                        &cfg,
+                    )?,
+                };
+                Ok((policy, policy::defaults_from_global(&cfg)?))
+            },
+        ))
+        .await?;
     enrich_credentials(&mut data, &cfg, false)?;
     Ok(data)
 }
@@ -91,6 +111,7 @@ pub enum StartProgress<'a> {
 pub async fn start(
     path: &Path,
     input: bool,
+    id: Option<Uuid>,
     progress: impl Fn(StartProgress<'_>),
 ) -> policy::Result<Value> {
     let request = if input {
@@ -112,21 +133,31 @@ pub async fn start(
     progress(StartProgress::Phase(
         "Checking the selected repository and policy…",
     ));
-    let request = match request {
-        Some(r) => r,
-        None => {
-            let context = policy::readonly::resolve(&client, path).await?;
-            let view = context
-                .view
-                .ok_or_else(|| error("not_registered", "register this family first"))?;
-            policy::start::Request {
-                api_version: 1,
-                expected_family_id: view.family_id,
-                expected_revision: view.revision,
-            }
-        }
-    };
-    start_configured_with_feedback(&mut client, &cfg, path, &request, progress).await
+    let attempt = Attempt::begin(
+        &cfg.database,
+        id.unwrap_or_else(Uuid::new_v4),
+        intent("start", path, json!(request)),
+    )
+    .await?;
+    attempt
+        .run(async {
+            let request = match request {
+                Some(r) => r,
+                None => {
+                    let context = policy::readonly::resolve(&client, path).await?;
+                    let view = context
+                        .view
+                        .ok_or_else(|| error("not_registered", "register this family first"))?;
+                    policy::start::Request {
+                        api_version: 1,
+                        expected_family_id: view.family_id,
+                        expected_revision: view.revision,
+                    }
+                }
+            };
+            start_configured_with_feedback(&mut client, &cfg, path, &request, progress).await
+        })
+        .await
 }
 
 pub async fn start_configured_with_progress(

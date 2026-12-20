@@ -215,6 +215,7 @@ async fn family_persistence() -> Result<()> {
         .context("use muninn-setup/test-persistence.sh")?;
     let target: Target = serde_json::from_slice(&fs::read(config)?)?;
     let mut client = target.connect().await?;
+    verify_captured_cleanup(&mut target.connect().await?).await?;
     ensure!(
         count(
             &client,
@@ -1961,4 +1962,40 @@ async fn serialized_maintenance() -> Result<()> {
     let mut client = target.connect().await?;
     let fixtures = tempfile::tempdir_in(&target.fixture_root)?;
     serialized_maintenance_cases::verify(&target, &mut client, fixtures.path()).await
+}
+
+async fn verify_captured_cleanup(client: &mut Client) -> Result<()> {
+    use muninn_core::{cleanup, owned_control};
+    client.batch_execute(
+        "CREATE TEMP TABLE chunks(id uuid PRIMARY KEY, file_version uuid, in_base boolean);
+         CREATE TEMP TABLE active_readers(id uuid PRIMARY KEY, \"references\" uuid[], payload text);
+         CREATE TEMP TABLE accepted_work(id uuid PRIMARY KEY, operation_id text, captured_ids uuid[], payload text);",
+    ).await?;
+    let ids: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
+    client.execute("INSERT INTO pg_temp.chunks SELECT id, CASE WHEN n=4 THEN id END, n=5 FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id,n)", &[&ids]).await?;
+    let schema = "pg_temp";
+    let reader = cleanup::admit_reader(client, schema, &ids[..1], "reader").await?;
+    let work = owned_control::accept_work(client, schema, "job", &ids[1..2], "saved").await?;
+    ensure!(reader != ids[0] && work != ids[1]);
+    let task = cleanup::CleanupTask {
+        id: Uuid::new_v4(),
+        operation_id: "cleanup".into(),
+        captured_ids: ids[..5].to_vec(),
+        payload: String::new(),
+    };
+    ensure!(cleanup::run_batch(client, schema, &task).await? == 1);
+    ensure!(cleanup::run_batch(client, schema, &task).await? == 0);
+    ensure!(count(client, "SELECT count(*) FROM pg_temp.chunks").await? == 5);
+    owned_control::delete_reader(client, schema, reader).await?;
+    ensure!(cleanup::run_batch(client, schema, &task).await? == 1);
+    owned_control::cancel_accepted_work(client, schema, "job").await?;
+    ensure!(cleanup::run_batch(client, schema, &task).await? == 1);
+    let remaining = client.query("SELECT id FROM pg_temp.chunks", &[]).await?;
+    ensure!(
+        remaining.len() == 3
+            && remaining
+                .iter()
+                .all(|row| ids[3..].contains(&row.get::<_, Uuid>(0)))
+    );
+    Ok(())
 }

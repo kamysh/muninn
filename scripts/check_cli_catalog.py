@@ -178,6 +178,9 @@ def check_controls(source, routes):
     structs = [i for i in range(len(ts)-1) if ts[i:i+2] == ['struct', 'Cli']]
     if len(structs) != 1:
         raise ValueError('expected one CLI parser declaration')
+    parser = ts[structs[0]:rust.end(ts, structs[0]+2)+1]
+    if not contains(parser, rust.tokens('#[arg(long, global = true)] mutation_id: Option<uuid::Uuid>,')):
+        raise ValueError('mutation ID must be optional, typed and accepted after the command')
     command_attrs = [i for i in range(structs[0]) if ts[i:i+4] == ['#', '[', 'command', '(']
                      and rust.end(ts, i+1) == structs[0]-1]
     if len(command_attrs) != 1 or 'version' not in ts[command_attrs[0]:structs[0]]:
@@ -295,7 +298,7 @@ def main():
         'crates/cli/src/tui/global.rs', 'crates/cli/src/tui/model.rs', 'crates/cli/src/tui/backend.rs'}}
     count = validate(manifest, sources, (ROOT / 'spec/Muninn/Catalog.agda').read_text(),
                      (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text(),
-                     (ROOT / 'spec/Muninn/CatalogSources.agda').read_text())
+                     (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text())
     print(f'{count} CLI/TUI declaration variants have formal catalog mappings')
     print('Branch behavior, proof registration and effect correspondence remain unchecked (#51, #52).')
 

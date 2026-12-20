@@ -4,14 +4,13 @@ The user approved one semantic contract for equivalent CLI, MCP and TUI intents,
 with resumable background jobs registered separately. `CatalogInputs` defines
 structural input types; `Catalog` maps closed adapters to their shared intents;
 `CatalogSources` assigns every request an independent outcome owner and an
-explicit current-source or missing-adapter record. Approved administration wire
+explicit source record. Approved administration wire
 names and the continuation entry are implemented as MCP adapters in
 `crates/mcp/src/admin.rs`.
 
 This is the closed inventory, not the proof-requiring execution dispatcher.
 `sourceRecorded` means that a matching Rust declaration exists, not that its
-behavior already satisfies the independent outcome. `missing` names the current
-integration site and the issue owning the absent adapter. Semantic input
+behavior already satisfies the independent outcome. Semantic input
 validation, complete operation proofs and enforced dispatch remain #20, the
 individual outcome issues, and #51/#52. Unknown wire names produce no tool ID;
 the admission conversation must help the agent select an available operation.
@@ -25,29 +24,33 @@ request, preserving unspecified settings through the adapter contract.
 
 ## Current MCP surface
 
-`crates/mcp/src/main.rs:78-275,428-476` advertises and dispatches exactly these
-eight tool names; implementations are in `crates/mcp/src/tools.rs`.
+[The server](../crates/mcp/src/main.rs) advertises 24 tools. The eight below
+use the search and knowledge handlers. Five searches enter the admission
+path in [requests.rs](../crates/mcp/src/requests.rs). A note outside a
+registered family can use direct retrieval. Saved note changes also enter
+the request handler, which finishes the change and its receipt together.
 
 | Wire tool | Current implementation | Independent outcome area |
 | --- | --- | --- |
-| `search_hybrid` | `tools.rs:55` | Selected-checkout retrieval and hybrid ranking (#39, #40) |
-| `search_fulltext` | `tools.rs:91` | Selected-checkout retrieval (#39) |
-| `search_semantic` | `tools.rs:107` | Selected-checkout retrieval and semantic coverage (#36, #39) |
-| `search_structural` | `tools.rs:148` | Structural candidates and evidence (#42) |
-| `record_knowledge` | `tools.rs:366` | Family-scoped knowledge writes (#43) |
-| `search_knowledge` | `tools.rs:392` | Family-scoped knowledge retrieval (#43) |
-| `delete_knowledge` | `tools.rs:422` | Family-scoped knowledge deletion (#43) |
-| `list_knowledge` | `tools.rs:431` | Family-scoped knowledge listing (#43) |
+| `search_hybrid` | `tools::search_hybrid` | Selected-checkout retrieval and hybrid ranking (#39, #40) |
+| `search_fulltext` | `tools::search_fulltext` | Selected-checkout retrieval (#39) |
+| `search_semantic` | `tools::search_semantic` | Selected-checkout retrieval and semantic coverage (#36, #39) |
+| `search_structural` | `tools::search_structural` | Structural candidates and evidence (#42) |
+| `record_knowledge` | `tools::record_knowledge` | Family-scoped knowledge writes (#43) |
+| `search_knowledge` | `tools::search_knowledge` | Family-scoped knowledge retrieval (#43) |
+| `delete_knowledge` | `tools::delete_knowledge` | Family-scoped knowledge deletion (#43) |
+| `list_knowledge` | `tools::list_knowledge` | Family-scoped knowledge listing (#43) |
 
 The transport also handles initialization, listing and calls. Input parsing,
 unknown methods/tools, notifications, EOF and malformed requests are admission
 or connection lifecycle inputs, not permission to execute an arbitrary script.
-Today malformed JSON is skipped and ordinary tool errors become JSON-RPC errors;
-the agreed corrective conversation is still missing (#20, #48).
+The session parser returns JSON-RPC error -32700 for malformed JSON.
+Admission errors and errors from executing an admitted tool have separate
+response paths in [protocol.rs](../crates/mcp/src/protocol.rs).
 
 ## Current CLI leaves
 
-`crates/cli/src/main.rs:22-125,339-387,391-724,726-790` defines:
+`crates/cli/src/main.rs` defines:
 
 | Current command or variant | Effect implementation / outcome area |
 | --- | --- |
@@ -75,21 +78,21 @@ must be checked by admission before an executable request is constructed.
 ## Current TUI inputs and effects
 
 The family editor separates `Action` from `Confirm`, `Modal` and draft changes
-(`tui/mod.rs:111-176`; `tui/model.rs:6-38,104-206`). Its current action set is:
+(`tui/mod.rs`; `tui/model.rs`). Its current action set is:
 open view, edit field, advanced view, edit more, rules, defaults, select/add rule,
 check, save, start, close, back, refresh current, load current and keep draft.
 Confirmations cover save, discard, load current, keep draft and remove rule.
 Draft actions include removing/reordering a rule, provider selection, text edits,
 focus/scroll/help/modal navigation and conflict review.
 
-`tui/backend.rs:18-29` exposes load, check, save, start and start-with-progress.
+`tui/backend.rs` exposes load, check, save, start and start-with-progress.
 Saving an unregistered draft invokes registration; saving an existing one applies
 policy and may associate a checkout. Start invokes guarded indexing separately.
 UI cancel/discard does not undo an already committed save.
 
-The global editor (`tui/global.rs:157-185,603-917`) has field, advanced, save,
+The global editor (`tui/global.rs`) has field, advanced, save,
 cancel, back, add and rule actions, with text/provider/secret/docs/confirmation/
-rule modals. It returns an optional draft; `main.rs:314-387` owns persistence and
+rule modals. It returns an optional draft; `main.rs` owns persistence and
 database preparation. Terminal editing inputs and effectful save/start requests
 must both be covered; a UI key is not automatically a database operation.
 
@@ -98,34 +101,28 @@ must both be covered; a UI key is not automatically a database operation.
 | Entry point | Work and independent outcome area |
 | --- | --- |
 | CLI `main`, `handle_init`, global save | Load/create bootstrap, validate settings, prepare intended database (#46, #49) |
-| MCP `main.rs:25-75` | Bootstrap/logging, connections, public migrations, embedding backend setup, input loop and EOF (#46, #48) |
+| MCP `main.rs` | Bootstrap/logging, connections, public migrations, embedding backend setup, input loop and EOF (#46, #48) |
 | MCP `init_logging`, rolling writer, `prune_log_dir` | Owned file logging and periodic retention; preserve foreign files in the configured directory (owned-state inventory records current mismatch) |
 | MCP `record_usage` | Optional usage persistence without replacing the successful user result (#47, #48) |
 | Search `tools::resolve_worktree`, `worktrees::resolve` | Discover selected checkout, arrange first indexing and continue the request (#32, #38) |
-| Daemon `main.rs:32-121` | Bootstrap, migration, LISTEN setup, initial scan, notification/poll dispatch and shutdown (#46, #50) |
-| `scan_and_dispatch`, `main.rs:165-545` | Registry scan, confirmed absence/retirement, pause/authorization checks, watcher eviction/restart, reindex launch (#33, #35, #44, #50) |
+| Daemon `main.rs` | Bootstrap, migration, LISTEN setup, initial scan, notification/poll dispatch and shutdown (#46, #50) |
+| `scan_and_dispatch`, `main.rs` | Registry scan, confirmed absence/retirement, pause/authorization checks, watcher eviction/restart, reindex launch (#33, #35, #44, #50) |
 | `watcher::watch_repo`, `watch_family` | Debounced filesystem changes, overflow recovery, discovery/Git observation, reconciliation and retry (#30, #31, #32, #50) |
 | `pipeline`, `worktrees::reconcile_*` | Accepted file analysis, publication, graph work, pending embeddings and bounded reclamation (#29, #30, #36) |
 | `family_store::PreparationConnection`, graph readiness | Family/public migration progress, registration recovery and AGE readiness (#32, #46) |
 | `logging::RepeatedEvents` | Periodic summary and final diagnostic flush; no per-family index mutation (#47, #50) |
-| Agreed durable cleanup worker, receipt/continuation recovery | Runtime adapters absent: fixed worksets, exclusion completion and resumable interaction (#20-#25) |
+| Cleanup and continuation | Watcher recovery and MCP continuation use saved requests. The legacy fixed-workset cleanup helper has isolated tests and no production caller. See [audit](AUDIT.md). |
 
 Long-lived service loops must be decomposed into finite catalog operations and
 explicit waiting/scheduling; a proof of a tick must not be presented as a proof
 that the whole daemon exits. Scheduling/environment assumptions remain explicit.
 
-## Agreed MCP administration still missing
+## Administration and continuation
 
-The user approved full administration through MCP: configuration inspection,
-checking and application; registration/discovery; start/reindex/pause/resume/
-cancel; status; remove-index versus forget-all; and derived-index recreation for
-an embedding profile change while retaining notes/settings. The current eight
-tools do not expose this scope. No new wire names are selected by this inventory.
-Exact adapters and mechanical coverage remain #48 and #52.
-
-The closed catalog must also name missing corrective conversation, operation-ID,
-continuation and background-work adapters. Missing implementation must be explicit;
-neither a raw script entry nor a permissive fallback establishes coverage.
+[The catalog](OPERATION-CATALOG.md) lists the remaining sixteen wire names.
+The watcher resumes saved searches. An explicit continuation can also
+finish a pending note mutation. Dispatch never authorizes arbitrary SQL.
+The [audit](AUDIT.md) distinguishes receipt coverage from source coverage.
 
 ## Mechanical MCP catalog check
 
@@ -152,9 +149,9 @@ sources and calls. The captured parser attributes are a drift baseline; they
 do not prove branch behavior. `tests/test_cli_catalog.py` exercises missing,
 extra, duplicate and misrouted entries.
 
-Foreground interruption pauses the current accepted work through the shared
-`IndexWorkControl` transition (`CLIInterrupt`); binding the operation id to the
-family holding that work and the runtime dispatcher remain #51/#52 obligations.
+Ctrl-C releases the foreground executor and preserves the obligation for
+the watcher. Only explicit pause suspends updates. See
+[CLI interruption](Muninn/CLIInterrupt.lagda.md).
 
 ## Mechanical daemon job and scheduling check
 

@@ -30,7 +30,11 @@ impl Drop for Screen {
     }
 }
 
-pub async fn run(path: &Path, add_mode: bool) -> anyhow::Result<()> {
+pub async fn run(
+    path: &Path,
+    add_mode: bool,
+    mutation_id: Option<uuid::Uuid>,
+) -> anyhow::Result<()> {
     let term = Term::stdout();
     anyhow::ensure!(
         term.is_term() && std::io::stdin().is_terminal(),
@@ -47,6 +51,8 @@ pub async fn run(path: &Path, add_mode: bool) -> anyhow::Result<()> {
         async move { db::connect_for_preparation(&config).await }
     };
     let mut backend = Database {
+        mutation_id,
+        retry: None,
         client,
         config,
         path: path.to_owned(),

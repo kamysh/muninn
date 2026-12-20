@@ -101,6 +101,16 @@ fn parse_git_worktrees(bytes: &[u8]) -> anyhow::Result<Vec<GitWorktree>> {
     Ok(entries)
 }
 
+tokio::task_local! {
+    static DISCOVERY: std::cell::RefCell<Option<(PathBuf, GitCheckout)>>;
+}
+
+/// Share a successful discovery only within a single validation phase.
+/// Nested scopes start empty. Neither spawned work nor retries inherit it.
+pub async fn discovery_phase<F: std::future::Future>(work: F) -> F::Output {
+    DISCOVERY.scope(Default::default(), work).await
+}
+
 /// Discover a checkout from an existing directory, including a nested directory.
 /// Returns None outside a working tree (including bare repositories and Git's
 /// internal directory). Missing paths, invalid repositories and Git errors fail.
@@ -115,6 +125,13 @@ pub async fn discover_git_checkout(directory: &Path) -> anyhow::Result<Option<Gi
         directory.display()
     );
 
+    if let Ok(Some(hit)) = DISCOVERY.try_with(|slot| {
+        slot.borrow().as_ref().and_then(|(path, git)| {
+            (directory == *path || directory == git.root).then(|| git.clone())
+        })
+    }) {
+        return Ok(Some(hit));
+    }
     let inside = git_rev_parse(&directory, &["--is-inside-work-tree"]).await?;
     if !inside.status.success() {
         // Git has no distinct exit status for this case. Use only its specific
@@ -143,11 +160,15 @@ pub async fn discover_git_checkout(directory: &Path) -> anyhow::Result<Option<Gi
     let root = git_path(&directory, "--show-toplevel").await?;
     let common_dir = git_path(&directory, "--git-common-dir").await?;
     let git_dir = git_path(&directory, "--absolute-git-dir").await?;
-    Ok(Some(GitCheckout {
+    let checkout = GitCheckout {
         root,
         common_dir,
         git_dir,
-    }))
+    };
+    let _ = DISCOVERY.try_with(|slot| {
+        slot.replace(Some((directory, checkout.clone())));
+    });
+    Ok(Some(checkout))
 }
 
 fn git_command(directory: &Path) -> Command {
@@ -605,6 +626,24 @@ mod tests {
         assert_eq!(discover_git_checkout(&bare).await.unwrap(), None);
         init_fixture(temp.path()).await;
         assert!(directory.revalidate().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn execution_rediscovers_a_checkout_after_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init_fixture(root).await;
+        discovery_phase(async {
+            let git = discover_git_checkout(root).await.unwrap().unwrap();
+            std::fs::rename(root.join(".git"), root.join("old")).unwrap();
+            assert_eq!(discover_git_checkout(root).await.unwrap(), Some(git));
+            assert_eq!(
+                discovery_phase(discover_git_checkout(root)).await.unwrap(),
+                None
+            );
+        })
+        .await;
+        assert_eq!(discover_git_checkout(root).await.unwrap(), None);
     }
 
     #[tokio::test]

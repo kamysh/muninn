@@ -86,9 +86,19 @@ postgres-ai supplies them together. Assembling a compatible stack yourself is an
 advanced, non-recommended alternative, documented separately in the
 [custom database guide](docs/own-database.md).
 
-MCP provides `search_hybrid`, `search_fulltext`, `search_semantic`,
-`search_structural`, and `record_knowledge`, `search_knowledge`,
-`list_knowledge`, `delete_knowledge`.
+MCP provides code search, repository knowledge and family administration.
+`inspect_status` includes the policy, indexing state and recorded usage for
+the exact path supplied. A different spelling of the same path can have a
+different count.
+
+For a database change that you may need to retry, generate a UUID before
+sending it. Pass it as `mutation_id` in MCP or `--mutation-id` on the CLI.
+If the reply is lost, repeat the same call with the same ID and arguments.
+For example, retrying a successful pause after another user has resumed the
+family returns the original result and leaves the family running. A new
+pause needs a new ID. Omitting the ID generates one per attempt. The TUI
+keeps the ID when retrying an unchanged draft. Global settings files do
+not participate in database replay. See the [operation catalog](spec/OPERATION-CATALOG.md).
 
 Search results are evidence to inspect, not compiler-verified answers. Full-text
 search is tokenized; structural edges are name-based candidates. During a
@@ -105,6 +115,9 @@ and the next step. This is the agent’s judgment, not a search rank. The
 The database and processes can run on your machine. Local embeddings run there
 after the model is downloaded. Hosted Voyage/OpenAI embeddings send selected
 source chunks and query text to the provider; those chunks **are source code**.
+For a family using a hosted provider, embedding a knowledge note sends
+its title and body to that provider. If a note was saved without a vector,
+the watcher retries automatically while indexing is enabled and unpaused.
 A remote PostgreSQL deployment also stores the index off-machine. MCP returns
 source excerpts to the chosen agent client, whose model/data settings apply.
 Local indexing alone does not make a cloud agent session offline.

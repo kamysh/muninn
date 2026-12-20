@@ -1529,7 +1529,7 @@ async fn prepare_graph(
     desired: &BTreeMap<String, Uuid>,
     allow_patch: bool,
     structural_limit: u64,
-) -> Result<(serde_json::Value, serde_json::Value)> {
+) -> Result<(Json<Vec<Symbol>>, Json<Vec<StructuralEdge>>)> {
     let started = std::time::Instant::now();
     let s = schema(target.family);
     let versions: Vec<Uuid> = desired.values().copied().collect();
@@ -1658,8 +1658,8 @@ async fn prepare_graph(
                     pending_analysis.push((
                         version,
                         identity,
-                        serde_json::to_value(&symbols)?,
-                        serde_json::to_value(&candidates)?,
+                        Json(symbols.clone()),
+                        Json(candidates.clone()),
                     ));
                     (symbols, candidates)
                 }
@@ -1711,9 +1711,8 @@ async fn prepare_graph(
             .iter()
             .map(|(_, identity, _, _)| identity.as_str())
             .collect();
-        let symbols: Vec<&serde_json::Value> =
-            batch.iter().map(|(_, _, symbols, _)| symbols).collect();
-        let candidates: Vec<&serde_json::Value> = batch
+        let symbols: Vec<_> = batch.iter().map(|(_, _, symbols, _)| symbols).collect();
+        let candidates: Vec<_> = batch
             .iter()
             .map(|(_, _, _, candidates)| candidates)
             .collect();
@@ -1723,6 +1722,9 @@ async fn prepare_graph(
             &[&ids, &identities, &symbols, &candidates],
         ).await?;
     }
+    drop(pending_analysis);
+    drop(cached);
+    drop(chunks);
     let mut edges = Vec::new();
     let mut unique_agda_edges = std::collections::HashSet::new();
     for (file, candidates) in parsed {
@@ -1822,7 +1824,7 @@ async fn prepare_graph(
             "worktree structural preparation completed"
         );
     }
-    Ok((serde_json::to_value(symbols)?, serde_json::to_value(edges)?))
+    Ok((Json(symbols), Json(edges)))
 }
 
 /// Read a checkout's structural snapshot. Indexed checkouts created by
@@ -1879,12 +1881,16 @@ pub async fn query_definitions_report(
         let s = schema(target.family);
         let row = guard
             .query_opt(
-                &format!("SELECT nodes FROM {s}.checkout_structural_snapshots WHERE checkout=$1"),
-                &[&target.checkout],
+                &format!(
+                    "SELECT jsonb_path_query_array(nodes,'$[*] ? (@.name == $symbol)',
+                        jsonb_build_object('symbol',$2::text))
+                   FROM {s}.checkout_structural_snapshots WHERE checkout=$1"
+                ),
+                &[&target.checkout, &name],
             )
             .await?;
         let symbols = if let Some(row) = row {
-            let mut symbols: Vec<Symbol> = serde_json::from_value(row.get(0))?;
+            let Json(mut symbols) = row.try_get::<_, Json<Vec<Symbol>>>(0)?;
             symbols.retain(|symbol| symbol.name == name && !hidden.contains(&symbol.file_path));
             graph::sort_definitions(&mut symbols);
             symbols
@@ -1951,8 +1957,8 @@ async fn query_related_snapshot(
             )
             .await?;
             if let Some(row) = row {
-                let nodes: Vec<Symbol> = serde_json::from_value(row.get(0))?;
-                let edges: Vec<StructuralEdge> = serde_json::from_value(row.get(1))?;
+                let Json(nodes) = row.try_get::<_, Json<Vec<Symbol>>>(0)?;
+                let Json(edges) = row.try_get::<_, Json<Vec<StructuralEdge>>>(1)?;
                 let by_id: HashMap<Uuid, Symbol> = nodes
                     .into_iter()
                     .map(|symbol| (symbol.chunk_id, symbol))

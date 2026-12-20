@@ -111,6 +111,7 @@ import Muninn.OwnedState
 import Muninn.Catalog
 import Muninn.McpAnnotations
 import Muninn.CatalogSources
+import Muninn.CheckoutProjection
 import Muninn.Dispatcher
 import Muninn.IndexScope
 import Muninn.SearchScheduler
@@ -125,6 +126,9 @@ import Muninn.SearchContinuation
 import Muninn.ReleaseBudget
 import Data.Nat
 import Muninn.CLIInterrupt
+import Muninn.NoteRepair
+import Muninn.FamilyStatus
+import Muninn.MutationReplay
 import Muninn.DaemonWake
 import Muninn.PolicyCleanupFollowupRun
 import Muninn.PolicyCleanupParentContinue

@@ -24,6 +24,7 @@ jobs:
       - name: Catalog checkers
         run: |
           python3 scripts/check_mcp_catalog.py
+          python3 scripts/check_operation_routes.py
           (cd scripts && python3 check_cli_catalog.py)
           (cd scripts && python3 check_daemon_catalog.py)
           python3 scripts/check_record_correspondence.py

@@ -17,6 +17,37 @@ pub(crate) fn connector(
         *mode != SslMode::Disable || (root.is_none() && cert.is_none()),
         "TLS certificate options cannot be used with ssl_mode=disable"
     );
+    // Only a transport factory can be shared. The PostgreSQL session owns
+    // its locks and credentials. Never retain custom material or trust roots
+    // for modes where a change would affect certificate verification.
+    if root.is_none() && cert.is_none() {
+        use std::sync::OnceLock;
+        static PREFER: OnceLock<MakeTlsConnector> = OnceLock::new();
+        static REQUIRE: OnceLock<MakeTlsConnector> = OnceLock::new();
+        static ALLOW: OnceLock<MakeTlsConnector> = OnceLock::new();
+        static DISABLE: OnceLock<MakeTlsConnector> = OnceLock::new();
+        let slot = match mode {
+            SslMode::Prefer => &PREFER,
+            SslMode::Require => &REQUIRE,
+            SslMode::Allow => &ALLOW,
+            SslMode::Disable => &DISABLE,
+            SslMode::VerifyCa | SslMode::VerifyFull => return build(mode, root, cert, key),
+        };
+        if let Some(cached) = slot.get() {
+            return Ok(cached.clone());
+        }
+        let factory = build(mode, root, cert, key)?;
+        return Ok(slot.get_or_init(|| factory).clone());
+    }
+    build(mode, root, cert, key)
+}
+
+fn build(
+    mode: &SslMode,
+    root: Option<&str>,
+    cert: Option<&str>,
+    key: Option<&str>,
+) -> Result<MakeTlsConnector> {
     let mut builder = native_tls::TlsConnector::builder();
     match mode {
         SslMode::Prefer | SslMode::Require | SslMode::Allow => {

@@ -25,7 +25,7 @@ FUNCTIONS = {
     'watcher': ('watch_repo', 'watch_family'),
     'logging': ('start_summaries', 'flush_stderr'),
 }
-NAMESPACES = {'db', 'store', 'pipeline', 'worktrees', 'family_store', 'watcher', 'tokio', 'notify'}
+NAMESPACES = {'db', 'store', 'pipeline', 'worktrees', 'family_store', 'watcher', 'tokio', 'notify', 'requests', 'knowledge'}
 
 
 def call_counts(source, function):
@@ -152,7 +152,7 @@ def validate(manifest, sources, inputs, inventory, definitions):
 def main():
     manifest = json.loads((ROOT / 'spec/DAEMON-COVERAGE.json').read_text(), object_pairs_hook=cli.unique_pairs)
     inputs = (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text()
-    inventory = (ROOT / 'spec/Muninn/CatalogSources.agda').read_text()
+    inventory = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
     sites = formal_sites(inventory)
     sources = {filename: (ROOT / filename).read_text() for filename in FILES.values()}
     definitions = {}

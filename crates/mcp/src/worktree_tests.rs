@@ -614,6 +614,22 @@ async fn verify_first_structural_query(expanded: bool) -> Result<()> {
     ensure!(exact["results"]
         .as_array()
         .is_some_and(|rows| rows.len() == 1));
+    let fused = dispatch_tool(
+        &context,
+        "search_hybrid",
+        json!({"query":"alpha","repo":linked,"limit":10}),
+    )
+    .await?;
+    let hits = fused["results"].as_array().context("missing hybrid page")?;
+    ensure!(!hits.is_empty() && hits.len() <= 10);
+    for hit in hits {
+        ensure!(
+            hits.iter()
+                .filter(|row| row["file_path"] == hit["file_path"])
+                .count()
+                <= 3
+        );
+    }
     let mut approximate_args = semantic_args;
     approximate_args["exact"] = json!(false);
     let approximate = dispatch_tool(&context, "search_semantic", approximate_args).await?;
@@ -652,6 +668,7 @@ async fn verify_first_structural_query(expanded: bool) -> Result<()> {
         ensure!(page["finished"] == true && page["result"]["symbols"][0]["name"] == "alpha");
     }
     check_note_receipts(&mut context, &fixture).await?;
+    check_mutation_replay(&context, &fixture).await?;
     let mut client = Arc::try_unwrap(context.client)
         .map_err(|_| anyhow::anyhow!("test client is still shared"))?;
     store::delete_repo(&mut client, repo.id).await?;
@@ -687,6 +704,26 @@ async fn check_note_receipts(context: &mut SearchContext, fixture: &Path) -> Res
     )
     .await?;
     let family = Uuid::parse_str(registered["family_id"].as_str().unwrap())?;
+    let locator = root.to_str().unwrap();
+    let baseline: i64 = context
+        .client
+        .query_one(
+            "SELECT count(*) FROM public.mcp_usage WHERE repo_path=$1",
+            &[&locator],
+        )
+        .await?
+        .get(0);
+    context.client.execute("INSERT INTO public.mcp_usage(tool,repo_path,duration_ms) VALUES ('inspect_status',$1,0),('inspect_status',$2,0)", &[&locator,&format!("{locator}/")]).await?;
+    let snapshot = dispatch_tool(context, "inspect_status", json!({"repo":root})).await?;
+    ensure!(
+        snapshot["family_id"] == registered["family_id"]
+            && snapshot["policy"] == registered["policy"]
+    );
+    ensure!(snapshot["indexing"]["enabled"] == false && snapshot["indexing"]["pending"] == false);
+    ensure!(
+        snapshot["recorded_usage"]
+            == json!({"scope":"exact_path","path":locator,"count":baseline+1})
+    );
     context.config.embeddings.backend = muninn_core::config::EmbeddingBackend::Local;
     context.config.embeddings.model = None;
     context.embedder = Arc::new(Dummy(512));
@@ -1022,4 +1059,71 @@ async fn recover_in_watcher(ctx: &SearchContext, ids: &[String]) -> Result<()> {
     .await;
     recovery.abort();
     drained.context("watcher failed to finish abandoned searches")?
+}
+
+async fn check_mutation_replay(context: &SearchContext, fixture: &Path) -> Result<()> {
+    use muninn_core::family_policy::{Backend, Policy};
+    let root = fixture.join("mutation-replay");
+    fs::create_dir(&root)?;
+    let mut policy = Policy::shipped("initial".into());
+    policy.embeddings.backend = Backend::Local;
+    policy.embeddings.model = None;
+    let registration =
+        json!({"repo":root,"mutation_id":Uuid::new_v4(),"draft":{"api_version":1,"policy":policy}});
+    let registered = dispatch_tool(context, "register_family", registration.clone()).await?;
+    ensure!(dispatch_tool(context, "register_family", registration).await? == registered);
+    let family = registered["family_id"].clone();
+    policy.name = "updated".into();
+    let id = Uuid::new_v4();
+    let args = json!({"repo":root,"mutation_id":id,"draft":{"api_version":1,
+        "expected_family_id":family,"expected_revision":1,"acknowledge_reindex":false,"policy":policy}});
+    let (first, second) = tokio::join!(
+        dispatch_tool(context, "apply_policy", args.clone()),
+        dispatch_tool(context, "apply_policy", args.clone())
+    );
+    let first = first?;
+    ensure!(first["revision"] == 2 && first["changed"] == true && second? == first);
+    let mut changed = args.clone();
+    changed["draft"]["policy"]["name"] = json!("different");
+    ensure!(dispatch_tool(context, "apply_policy", changed)
+        .await
+        .is_err());
+    ensure!(
+        dispatch_tool(context, "continue_request", json!({"operation_id":id})).await?["result"]
+            == first
+    );
+    let paused = json!({"repo":root,"mutation_id":Uuid::new_v4()});
+    let original = dispatch_tool(context, "pause_family", paused.clone()).await?;
+    dispatch_tool(context, "resume_family", json!({"repo":root})).await?;
+    ensure!(dispatch_tool(context, "pause_family", paused).await? == original);
+    let current = dispatch_tool(context, "inspect_status", json!({"repo":root})).await?;
+    ensure!(current["paused"] == false && current["revision"] == 2);
+    // Lose the response *between* the business transaction and the adapter
+    // returning. A wrapper that records only successful returns will fail.
+    let lost = Uuid::new_v4();
+    let mut input = args.clone();
+    input.as_object_mut().unwrap().remove("mutation_id");
+    input["draft"]["expected_revision"] = json!(2);
+    input["draft"]["policy"]["name"] = json!("after disconnect");
+    let attempt = muninn_core::mutation::Attempt::begin(
+        &context.config.database,
+        lost,
+        json!(["apply_policy", input]),
+    )
+    .await?;
+    let lost_reply: Result<serde_json::Value> = attempt
+        .run(async {
+            super::admin::apply_policy(context, root.to_str().unwrap(), &input["draft"]).await?;
+            anyhow::bail!("simulated lost reply")
+        })
+        .await;
+    ensure!(lost_reply.unwrap_err().to_string() == "simulated lost reply");
+    input["mutation_id"] = json!(lost);
+    let replay = dispatch_tool(context, "apply_policy", input).await?;
+    ensure!(replay["revision"] == 3 && replay["changed"] == true);
+    let forget = json!({"repo":root,"mutation_id":Uuid::new_v4()});
+    let removed = dispatch_tool(context, "forget_repository", forget.clone()).await?;
+    ensure!(dispatch_tool(context, "forget_repository", forget).await? == removed);
+    ensure!(dispatch_tool(context, "apply_policy", args).await.is_err());
+    Ok(())
 }

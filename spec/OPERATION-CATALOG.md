@@ -6,12 +6,16 @@ no catalog constructor takes an arbitrary execution script. A search request is
 opaque here: matching and ranking are outside the state specification. Local
 unsaved editor changes are not modeled as Muninn state.
 
-Each entry maps to an outcome area in the catalog. These are ownership labels,
-not proofs that an operation implements its outcome. The proof-carrying
-dispatcher and mechanical runtime coverage remain #48–#52. The runtime currently
-does not require the modeled durable ID for every write or background job;
-that correspondence is also outstanding. A modeled mutation carries its internally resolved owner;
-this is not a new CLI or MCP argument. Operations involving several families
+Each entry maps to an outcome area. The [audit](AUDIT.md) describes which
+connections are checked and where a refinement proof is still required.
+Database mutation adapters accept a UUID through `--mutation-id` or
+`mutation_id` and generate one when omitted. For note writes the legacy
+`operation_id` remains valid. For `cancel_work` it identifies the work being
+cancelled, independently of the cancellation's own UUID. Keep the interface,
+locator and arguments unchanged on retry. Global configuration file writes
+are excluded. See [MutationReplay](Muninn/MutationReplay.lagda.md).
+
+A mutation carries an internally resolved owner. Operations involving several families
 carry all affected family identities. Repository removal needs these owners to
 remove repository details while retaining content-free ID markers. Completeness
 of the owner set and redaction of shared results remain obligations for the
@@ -73,30 +77,19 @@ effectful editor actions are in `TuiEffect`, implemented in `crates/cli/src/tui/
 indexing, embedding, cleanup and logging. The current daemon starts
 and schedules work in `crates/indexer/src/main.rs` and `crates/indexer/src/watcher.rs`;
 indexing is in `crates/core/src/pipeline.rs`. Recovery continues the original request rather than creating a new job identity.
-Some job identities describe the
-agreed target state and have no current standalone runtime handler. Startup,
-shutdown, notifications, help, version, tool listing and interruption are
-`Control` events; their protocol and process handling are in the MCP, CLI and
-daemon entry points above.
+Startup, shutdown, notifications, help, version, tool listing and interruption
+are controls. The [source map](Muninn/CatalogSources.lagda.md) assigns
+each job to its implementation. Shared workers handle several jobs.
 
-The entries below identify the closest current source; a planned entry has no
-standalone handler. Several logical jobs are parts of one existing function.
-
-| Logical job | Current source or target status |
+| Work | Implementation |
 | --- | --- |
-| `preparePublic` | `crates/core/src/db.rs` (`run_migrations`) |
-| `prepareFamily`, `prepareGraph` | `crates/core/src/family_store/preparation.rs` (`prepare_family`) |
-| `fleetScan` | `crates/indexer/src/main.rs` (`scan_and_dispatch`) |
-| `discoverCheckouts` | `crates/core/src/worktrees/mod.rs` (`discovery`) |
-| `observeCheckout` | `crates/core/src/repo_resolver/git_state.rs` |
-| `reconcileFamily`, `reconcileCheckout` | `crates/core/src/worktrees/mod.rs` (`reconcile_family`, `reconcile_requested_checkout`) |
-| `watchBatch` | `crates/indexer/src/watcher.rs` (`watch_repo`, `watch_family`) |
-| `analyzeFile`, `publishCheckout`, `embedCode` | `crates/core/src/pipeline.rs` (`index_repo`) |
-| `embedNote` | `crates/mcp/src/tools.rs` (`record_knowledge`); separate job is planned |
-| `reclaimExcluded`, `reclaimRetired` | Target cleanup work; no standalone handler established |
-| `handoff` | `crates/indexer/src/main.rs`; independent queued handoff is planned |
-| `appendLog`, `flushDiagnostics` | `crates/indexer/src/logging.rs`; standalone jobs are planned |
-| `pruneLogs` | `crates/mcp/src/main.rs` (`prune_log_dir`) |
+| Preparation | Public migrations, family preparation and graph creation in the core crate |
+| Fleet and filesystem | Registry scan in the indexer, watcher batches, Git discovery and checkout observations |
+| Publication | Family and selected checkout reconciliation in `worktrees`, with file analysis in `pipeline` |
+| Embedding | The vector worker alternates `knowledge::retry_note` and `pipeline::backfill_once`. A failed note stays pending while the cursor advances. |
+| Reclamation | `garbage_collect` retains published and prepared versions. `retire_if_missing` handles logical retirement. |
+| Handoff and recovery | `store::unlock` releases ownership. The watcher starts `requests::recover` for durable search tickets. |
+| Observability | MCP usage recording, log setup and pruning, indexer diagnostic flush |
 
 The catalog does not establish that the above mappings are complete or that
 Rust handlers follow the modeled inputs and outcomes. Those checks remain the
