@@ -1,7 +1,7 @@
 # Muninn correspondence audit
 
-This review covers the 2.1.0 working tree based on `2698e43`, including
-the pending search and watcher changes. It replaces the November inventory.
+This review covers the search and watcher changes for 2.2.0. The workload
+was measured before the version bump, with binaries reporting 2.1.0. It replaces the November inventory.
 The operation catalogs now account for the public routes and recorded daemon
 jobs. **The release performance gate remains open.** The formal results also
 have premises that the Rust build does not discharge.

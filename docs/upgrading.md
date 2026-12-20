@@ -4,6 +4,24 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.2.0 search recovery and ranking
+
+Replace all three binaries together, restart the watcher and reconnect MCP
+clients. Allow time for automatic migrations. The public schema gains shared
+search slots and mutation receipts. Each family gains vector revisions and
+a generation for each chunk. Updating existing chunk tables can take time
+and requires a write lock. These migrations preserve stored vectors.
+
+A disconnected search can finish in the watcher. Keep the returned
+continuation ID to retrieve the result. For database writes, send the same
+mutation ID and arguments when retrying a lost reply. Global settings keep
+their existing file format.
+
+The watcher now retries missing knowledge embeddings for enabled, unpaused
+families. With a hosted provider this sends the title and body of previously
+saved notes that still lack a vector. Review the configured provider before
+restarting. See the [audit](../spec/AUDIT.md) for measured performance limits.
+
 ## Muninn 2.1.0 stdio compatibility
 
 Replace all three binaries and reconnect each MCP client to launch a new
