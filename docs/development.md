@@ -176,8 +176,30 @@ policy is locked against stale-policy publication during reconciliation.
 The daemon reads registrations from the database, receives `muninn_repos_changed`
 notifications and has a 60-second fleet fallback. Family watchers additionally
 reconcile their Git inventory. Notifications improve responsiveness; they are not
-durable job records. A closed notification channel is disabled so the daemon
-continues at the 60-second polling cadence rather than spinning.
+durable job records. Every pooled connection listens for registry and policy changes. Duplicate
+wakeups coalesce. When a transport closes, its driver wakes the dispatcher.
+The next checkout replaces a closed connection.
+
+The watcher shares one Deadpool pool across registry scans, migration,
+reindex, filesystem batches, vector work and saved searches. The configured
+`database.max_connections` applies to this process, including idle sessions.
+The default is ten. One slot works, with more waiting behind long operations.
+No repository keeps a session while waiting for filesystem events. Native
+event sources are shared across directories. Overlapping subscriptions
+receive their own events and an overflow triggers reconciliation.
+
+Kryzhen applies a whole schema template before dispatch reads its vector
+backlog. Family upgrades run serially, with parallel maintenance disabled
+only on watcher connections. A failed family retries on a later scan.
+Failure to prepare the public registry stops startup.
+
+Each reindex uses its writer for the session advisory lock. Every ten seconds
+it checks foreground priority if a spare slot is available. Otherwise the
+foreground request waits for a handoff. Recovery releases the polling lease
+before claiming a ticket. One session owns the ticket lock across checkout
+resolution and search, then publishes the result and releases the slot in
+one transaction. Only a clean handoff returns a session to the pool.
+Cancellation discards it to release transaction and advisory locks.
 
 Daemon logs print the first distinct formatted event in full with an `event` ID.
 Identical events (same level, target, span context and fields) are suppressed;
@@ -273,7 +295,7 @@ hardware conditions, exhaustive ranking correctness or runtime refinement.
 - New families snapshot global provider/model settings. Use the guarded
   `recreate_index` MCP operation to change an existing profile. It preserves
   authored notes and clears derived vectors so an old profile cannot be reused.
-- `dsn_override` and `max_connections` are parsed but unused. Authentication and
+- `dsn_override` is parsed but unused. Authentication and
   TLS policy, including its real-server regression matrix, is documented in
   [Database credentials and TLS](database-connections.md).
 - Formal models contain abstractions and known runtime mismatches. See

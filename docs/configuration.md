@@ -23,6 +23,30 @@ Inspect `policy`, `defaults`, `effective_policy`, `global_defaults` and
 Global changes do not rewrite existing family policies. Policy/default history
 is stored in the database.
 
+## Check the settings in use
+
+Run `muninn config check` to validate the global file without connecting to
+PostgreSQL. Run `muninn config check /path/to/checkout` to inspect a registered
+family using one read-only database snapshot. Neither command runs migrations,
+registers a directory, changes settings or contacts an embedding provider.
+
+Each setting has a value, a source in brackets and a short explanation. For
+example, `database.max_connections = 10  [built-in default]` means that one
+watcher shares ten connections across all its repositories. Setting the value
+explicitly to 10 changes the label to `[config.toml]`. Environment variables
+and password files are identified when selected. Passwords, connection
+strings, API keys and private key paths are hidden.
+
+Read each rule list from top to bottom. For a registered checkout, the saved
+defaults come first, then the family's additions. A later `!keep.rs` can
+undo an earlier exclusion of that file. Use `muninn preflight PATH --json`
+to preview a directory without a saved family. To validate a proposed policy
+from stdin, keep using `muninn config PATH --json --check -`.
+
+An invalid file, invalid policy or failed lookup returns a nonzero exit code.
+A successful check does not establish provider access. A missing hosted API
+key is reported separately because indexing can run without embeddings.
+
 ## Global bootstrap
 
 ```sh
@@ -81,7 +105,8 @@ for examples and the complete policy.
 | `ssl_mode` | Default `prefer`; `disable` uses plaintext; `allow` tries plaintext then TLS on server rejection; `require` requires encryption; `verify-ca` also verifies trust; `verify-full` also verifies hostname |
 | `ssl_root_cert` | Optional PEM CA bundle replacing native system trust |
 | `ssl_client_cert`, `ssl_client_key` | PEM certificate chain and matching unencrypted PKCS#8 private key; supply both |
-| `dsn_override`, `max_connections` | Accepted by the config type but **not used** by the current connection builder; do not rely on them for routing or pooling |
+| `max_connections` | Maximum number of PostgreSQL sessions for one `muninn-index` process. Defaults to 10. Use a positive integer. A limit of 1 serializes database work, including search recovery. Separate CLI and MCP processes use their own connections. |
+| `dsn_override` | Accepted by the config type and ignored by the connection builder. |
 
 `require`, `verify-ca` and `verify-full` refuse servers without TLS. All connection
 paths, including listeners, preparation, locks and cancellation, share this policy.

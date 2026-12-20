@@ -19,9 +19,13 @@ FILES = {
     'main': 'crates/indexer/src/main.rs',
     'watcher': 'crates/indexer/src/watcher.rs',
     'logging': 'crates/indexer/src/logging.rs',
+    'pool': 'crates/core/src/db/watcher_pool.rs',
+    'events': 'crates/indexer/src/events.rs',
 }
 FUNCTIONS = {
-    'main': ('main', 'reconnect_dispatch', 'wait_for_closed_client', 'wait_for_dispatch', 'scan_and_dispatch'),
+    'main': ('main', 'wait_for_dispatch', 'scan_and_dispatch'),
+    'pool': ('create',),
+    'events': ('watch', 'unwatch', 'route'),
     'watcher': ('watch_repo', 'watch_family'),
     'logging': ('start_summaries', 'flush_stderr'),
 }
@@ -32,7 +36,7 @@ def call_counts(source, function):
     all_tokens = rust.tokens(source)
     local = {all_tokens[i+1] for i in range(len(all_tokens)-1)
              if all_tokens[i] == 'fn' and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', all_tokens[i+1])}
-    local |= {'index_repo', 'index_file'}
+    local |= {'index_repo', 'index_file', 'acquire', 'spare', 'recycle', 'notify_one', 'is_closed'}
     ts = cli.function_tokens(source, function)
     calls = Counter()
     for i, token in enumerate(ts):
@@ -79,21 +83,23 @@ def formal_sites(source):
     return result
 
 
-def check_schedule(main, watcher):
+def check_schedule(main, watcher, pool):
     ts = cli.function_tokens(main, 'main')
-    reconnect = cli.function_tokens(main, 'reconnect_dispatch')
-    if reconnect.count('"LISTEN muninn_repos_changed; LISTEN muninn_family_policy_changed"') != 1:
-        raise ValueError('missing or duplicate listener registrations during reconnect')
-    scans = [i for i in range(len(ts)-1) if ts[i:i+2] == ['scan_and_dispatch', '(']]
-    waits = [i for i in range(len(ts)-1) if ts[i:i+2] == ['wait_for_dispatch', '(']]
-    if len(scans) != 3 or len(waits) != 1 or not (scans[0] < scans[1] < waits[0] < scans[2]):
-        raise ValueError('initial, reconnect, and post-wake scans are not in the expected order')
-    if not cli.contains(ts, ['wait_for_closed_client', '(', '&', 'client', ')']):
-        raise ValueError('missing closed-client wakeup')
+    driver = cli.function_tokens(pool, 'create')
+    if driver.count('"LISTEN muninn_repos_changed; LISTEN muninn_family_policy_changed"') != 1:
+        raise ValueError('missing or duplicate listener registration on pooled transport')
+    if not cli.contains(driver, ['while', 'let', 'Some', '(', 'msg', ')', '=']) or driver.count('notify_one') != 2:
+        raise ValueError('both notification and transport closure must wake dispatch')
+    if not cli.contains(driver, ['}', 'wake', '.', 'notify_one', '(', ')', ';']):
+        raise ValueError('lost connection no longer wakes dispatcher')
+    scan = cli.function_tokens(main, 'scan_and_dispatch')
+    if scan.count('is_closed') != 3 or not cli.contains(scan, ['lease', '.', 'client', '(', ')', '.', 'is_closed', '(', ')']):
+        raise ValueError('missing closed session handling')
+    if not ts.index('scan_and_dispatch') < ts.index('wait_for_dispatch'):
+        raise ValueError('initial scan must precede notification wait')
     listener = cli.function_tokens(main, 'wait_for_dispatch')
     required = [
-        ['rx', '.', 'recv', '(', ')', ',', 'if', '*', 'notifications_open', '=>'],
-        ['*', 'notifications_open', '=', 'false'],
+        ['wake', '.', 'notified', '(', ')', '=>'],
         ['tokio', ':', ':', 'time', ':', ':', 'sleep', '('],
         ['Duration', ':', ':', 'from_secs', '(', '6', '0', ')'],
     ]
@@ -145,7 +151,7 @@ def validate(manifest, sources, inputs, inventory, definitions):
                 expected[call] = entry['count']
             if observed != expected:
                 raise ValueError(f'daemon calls changed in {group}:{function}: expected {expected}, found {observed}')
-    check_schedule(sources[FILES['main']], sources[FILES['watcher']])
+    check_schedule(sources[FILES['main']], sources[FILES['watcher']], sources[FILES['pool']])
     return len(sites), sum(len(entries) for entries in manifest['calls'].values())
 
 

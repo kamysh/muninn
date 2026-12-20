@@ -69,9 +69,14 @@ conflict kind input slot owner result world other distinct
 
 ## Interfaces
 
-A database change can carry a UUID through MCP `mutation_id` or the CLI
-`--mutation-id` option. When omitted the adapter chooses a fresh UUID. A
-caller needing recovery after a lost connection should supply it in advance.
+A command-line invocation starts a new request. Muninn generates its ID
+internally. Two runs of pause can have identical arguments with a resume in
+between. Reusing an ID based on the arguments alone would silently skip the
+second pause. If a command loses its reply, inspect the current state before
+running it again. A caller that manages retries across connections can use
+MCP's optional `mutation_id` and repeat the same request with that ID.
+MCP generates a fresh ID when omitted.
+
 The editor retains the ID of an unsuccessful save or start while the submitted
 intent is unchanged. Edits after a failure create a new intent. For notes,
 an existing `operation_id` still identifies the write. Supplying two
@@ -80,7 +85,7 @@ different identifiers for one note is an error. For cancellation,
 database adapter.
 
 The client retains an identity only across retries of an unresolved request.
-Here the input is the complete normalized meaning of a mutation. The caller
+Here the input is the complete normalized meaning of a mutation. The internal allocator
 supplies a fresh ID for a new attempt. A changed input cannot inherit the
 previous identifier.
 
@@ -94,6 +99,17 @@ choose nothing next fresh = fresh
 choose (just (original , id)) next fresh with I.sameRequest next original
 ... | yes _ = id
 ... | no _ = fresh
+
+-- The CLI has no field for a caller-selected identifier or earlier attempt.
+commandId : I.Meaning → OperationId → OperationId
+commandId = choose nothing
+
+command-uses-allocation : ∀ request fresh → commandId request fresh ≡ fresh
+command-uses-allocation request fresh = refl
+
+independent-runs : ∀ first second a b → a ≢ b →
+  commandId first a ≢ commandId second b
+independent-runs first second a b distinct = distinct
 
 retry : ∀ request id fresh → choose (just (request , id)) request fresh ≡ id
 retry request id fresh with I.sameRequest request request

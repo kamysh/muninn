@@ -1,14 +1,15 @@
+use crate::events::Subscription;
 use anyhow::Result;
+use muninn_core::db::watcher_pool::Pool;
 use muninn_core::embeddings::EmbeddingBackend;
 use muninn_core::pipeline::{build_excludes, index_file};
 use muninn_core::types::{HolderKind, IndexState, Tier};
-use notify::{Event, EventKind, RecursiveMode, Watcher};
+use notify::RecursiveMode;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::Mutex;
-use tokio_postgres::Client;
 use uuid::Uuid;
 
 const AUDIT_INTERVAL: Duration = Duration::from_secs(300);
@@ -41,7 +42,8 @@ impl AuditSchedule {
 // concerns; bundling them into a struct would not improve clarity.
 #[allow(clippy::too_many_arguments)]
 pub async fn watch_repo(
-    mut client: Arc<Client>,
+    pool: Pool,
+    configured: bool,
     repo_id: Uuid,
     repo_path: PathBuf,
     embedder: Arc<dyn EmbeddingBackend>,
@@ -52,31 +54,13 @@ pub async fn watch_repo(
     exclude: Vec<String>,
     vendor: Vec<String>,
 ) -> Result<()> {
-    // Bring this repo's schema current via kryzhen before the watcher starts
-    // writing to it — this is the steady-state path most repos spend most of
-    // their time on (not reindex), so it must backfill too, not just
-    // register_repo/index_repo. `client` is a freshly-constructed Arc with no
-    // other holders yet, so get_mut succeeds.
-    {
-        let schema = muninn_core::store::repo_schema(repo_id);
-        let client_mut = Arc::get_mut(&mut client).ok_or_else(|| {
-            anyhow::anyhow!("watch_repo: client Arc unexpectedly shared at startup")
-        })?;
-        muninn_core::db::run_repo_migrations(client_mut, &schema).await?;
-    }
-
-    let configured = muninn_core::family_policy::runtime::policy(client.as_ref(), repo_id)
-        .await?
-        .is_some();
     if configured
         || muninn_core::repo_resolver::discover_git_checkout(&repo_path)
             .await?
             .is_some_and(|g| g.root == repo_path)
     {
-        let client =
-            Arc::try_unwrap(client).map_err(|_| anyhow::anyhow!("watcher client is shared"))?;
         return watch_family(
-            client,
+            pool,
             repo_id,
             repo_path,
             embedder,
@@ -89,27 +73,14 @@ pub async fn watch_repo(
         .await;
     }
 
-    let mut client =
-        Arc::try_unwrap(client).map_err(|_| anyhow::anyhow!("watcher client is shared"))?;
     let overrides = build_excludes(&repo_path, &exclude);
     let vendor_overrides = build_excludes(&repo_path, &vendor);
 
     let (tx, mut rx) = mpsc::channel::<PathBuf>(256);
 
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        if let Ok(event) = res {
-            match event.kind {
-                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
-                    for path in event.paths {
-                        let _ = tx.blocking_send(path);
-                    }
-                }
-                _ => {}
-            }
-        }
-    })?;
-
-    watcher.watch(&repo_path, RecursiveMode::Recursive)?;
+    let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut watcher = Subscription::new(&repo_path, RecursiveMode::Recursive, tx, overflow.clone());
+    watcher.watch(&repo_path)?;
     tracing::info!("watching {} for changes", repo_path.display());
 
     let debounce = Duration::from_millis(debounce_ms);
@@ -153,6 +124,25 @@ pub async fn watch_repo(
             *s = IndexState::Indexing(HolderKind::Bg);
         }
 
+        let mut lease = pool.acquire().await?;
+        if overflow.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            muninn_core::pipeline::index_repo(
+                lease.client(),
+                repo_id,
+                &repo_path,
+                embedder.clone(),
+                embed_batch_size,
+                expected_dim,
+                &exclude,
+                &vendor,
+                |_, _, _| {},
+            )
+            .await?;
+            lease.recycle();
+            *state.lock().await = IndexState::Watching;
+            continue;
+        }
+        let mut clean = true;
         let mut any_succeeded = false;
         for path in batch {
             let is_git_internal = path.components().any(|c| c.as_os_str() == ".git");
@@ -178,7 +168,7 @@ pub async fn watch_repo(
                     })
                     .unwrap_or(Tier::Tier1);
                 match index_file(
-                    &mut client,
+                    lease.client(),
                     repo_id,
                     &path,
                     embedder.as_ref(),
@@ -191,12 +181,13 @@ pub async fn watch_repo(
                 {
                     Ok(()) => any_succeeded = true,
                     Err(e) => {
+                        clean = false;
                         tracing::warn!("incremental index error for {}: {}", path.display(), e)
                     }
                 }
             } else {
                 let fp = path.to_string_lossy();
-                let tx = muninn_core::maintenance::ordinary_write(&mut client, repo_id).await?;
+                let tx = muninn_core::maintenance::ordinary_write(lease.client(), repo_id).await?;
                 muninn_core::store::delete_file_chunks(tx.client(), repo_id, fp.as_ref()).await?;
                 muninn_core::graph::delete_file_symbols(tx.client(), repo_id, fp.as_ref()).await?;
                 tx.commit().await?;
@@ -204,6 +195,9 @@ pub async fn watch_repo(
             }
         }
 
+        if clean {
+            lease.recycle();
+        }
         // BatchOutcome invariant: finishIndex (Indexing → Indexed) requires at
         // least one file successfully processed. A totally-failed batch stays Stale.
         if any_succeeded {
@@ -277,7 +271,7 @@ fn watch_directories(root: &std::path::Path) -> impl Iterator<Item = PathBuf> {
 /// Periodic discovery catches creation/removal and retries suspended checkouts.
 #[allow(clippy::too_many_arguments)]
 async fn watch_family(
-    mut client: Client,
+    pool: Pool,
     repo_id: Uuid,
     root: PathBuf,
     embedder: Arc<dyn EmbeddingBackend>,
@@ -289,34 +283,7 @@ async fn watch_family(
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<PathBuf>(1024);
     let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let lost = Arc::clone(&overflow);
-    let rescan_root = root.clone();
-    let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<Event>| match event {
-            Ok(event) => {
-                if event.need_rescan() {
-                    lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let _ = tx.try_send(rescan_root.clone());
-                } else if matches!(
-                    event.kind,
-                    EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-                ) {
-                    if event.paths.is_empty() {
-                        lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                        let _ = tx.try_send(rescan_root.clone());
-                    }
-                    for path in event.paths {
-                        if tx.try_send(path).is_err() {
-                            lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = tx.try_send(rescan_root.clone());
-            }
-        })?;
+    let mut watcher = Subscription::new(&root, RecursiveMode::NonRecursive, tx, overflow.clone());
     let mut watched = std::collections::HashSet::new();
     let mut changed: Option<Vec<PathBuf>> = None;
     let mut cache = muninn_core::worktrees::AuditCache::default();
@@ -324,6 +291,7 @@ async fn watch_family(
         next: tokio::time::Instant::now(),
     };
     loop {
+        let mut lease = pool.acquire().await?;
         // Install watches before scanning so edits during reconciliation are
         // queued for another pass. Failed/missing roots will be retried.
         let refresh = watched.is_empty()
@@ -354,7 +322,7 @@ async fn watch_family(
                     continue;
                 }
                 if !watched.contains(&path) {
-                    match watcher.watch(&path, RecursiveMode::NonRecursive) {
+                    match watcher.watch(&path) {
                         Ok(()) => {
                             watched.insert(path);
                         }
@@ -368,7 +336,7 @@ async fn watch_family(
                 if live.contains(path) {
                     true
                 } else {
-                    let _ = watcher.unwatch(path);
+                    watcher.unwatch(path);
                     false
                 }
             });
@@ -383,7 +351,7 @@ async fn watch_family(
         let result = if git_family {
             muninn_core::worktrees::AuditCache::reconcile(
                 &mut cache,
-                &mut client,
+                lease.client(),
                 repo_id,
                 &root,
                 &exclude,
@@ -393,7 +361,7 @@ async fn watch_family(
             .await
         } else {
             muninn_core::pipeline::index_repo(
-                &mut client,
+                lease.client(),
                 repo_id,
                 &root,
                 Arc::clone(&embedder),
@@ -409,6 +377,7 @@ async fn watch_family(
         let mut retry_all = false;
         match result {
             Ok((_, skips)) => {
+                lease.recycle();
                 if git_family {
                     audit.completed(full_audit, skips.is_empty(), tokio::time::Instant::now());
                 }
@@ -423,9 +392,7 @@ async fn watch_family(
             }
             Err(e) => {
                 tracing::warn!(root = %root.display(), "family reconciliation failed: {e:#}");
-                if client.is_closed() {
-                    return Err(e);
-                }
+                drop(lease);
                 retry_all = true;
                 retry.push(root.clone());
             }
@@ -446,7 +413,7 @@ async fn watch_family(
             _=tokio::time::sleep(Duration::from_secs(60))=>{}
             _=tokio::time::sleep_until(audit.next), if audit.next > tokio::time::Instant::now()=>{}
         }
-        changed = if retry_all || overflow.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        changed = if retry_all || overflow.swap(false, std::sync::atomic::Ordering::AcqRel) {
             None
         } else {
             Some(retry)

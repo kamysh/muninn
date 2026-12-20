@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{io::Read, path::Path};
 use uuid::Uuid;
 
-pub async fn apply(path: &Path, id: Option<Uuid>) -> policy::Result<Value> {
+pub async fn apply(path: &Path) -> policy::Result<Value> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -31,7 +31,7 @@ pub async fn apply(path: &Path, id: Option<Uuid>) -> policy::Result<Value> {
     })?;
     let attempt = Attempt::begin(
         &cfg.database,
-        id.unwrap_or_else(Uuid::new_v4),
+        Uuid::new_v4(),
         intent("apply_policy", path, json!(request)),
     )
     .await?;
@@ -42,7 +42,7 @@ pub async fn apply(path: &Path, id: Option<Uuid>) -> policy::Result<Value> {
     Ok(data)
 }
 
-pub async fn add(path: &Path, with_input: bool, id: Option<Uuid>) -> policy::Result<Value> {
+pub async fn add(path: &Path, with_input: bool) -> policy::Result<Value> {
     let input = if with_input {
         let mut input = String::new();
         std::io::stdin()
@@ -69,7 +69,7 @@ pub async fn add(path: &Path, with_input: bool, id: Option<Uuid>) -> policy::Res
         .map_err(|_| error("database_error", "cannot prepare registration"))?;
     let attempt = Attempt::begin(
         &cfg.database,
-        id.unwrap_or_else(Uuid::new_v4),
+        Uuid::new_v4(),
         intent("register_family", path, json!(input)),
     )
     .await?;
@@ -111,7 +111,6 @@ pub enum StartProgress<'a> {
 pub async fn start(
     path: &Path,
     input: bool,
-    id: Option<Uuid>,
     progress: impl Fn(StartProgress<'_>),
 ) -> policy::Result<Value> {
     let request = if input {
@@ -135,7 +134,7 @@ pub async fn start(
     ));
     let attempt = Attempt::begin(
         &cfg.database,
-        id.unwrap_or_else(Uuid::new_v4),
+        Uuid::new_v4(),
         intent("start", path, json!(request)),
     )
     .await?;

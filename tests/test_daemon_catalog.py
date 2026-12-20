@@ -49,7 +49,7 @@ class DaemonCheck(unittest.TestCase):
     def test_unregistered_daemon_call_is_rejected(self):
         sources = dict(self.sources)
         name = check.FILES['main']
-        marker = '    let repos = match store::list_repos(client).await {'
+        marker = '    let repos = store::list_repos(client).await?;'
         changed = sources[name].replace(marker, '    store::unregistered_change();\n' + marker, 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed
@@ -59,7 +59,7 @@ class DaemonCheck(unittest.TestCase):
     def test_new_local_daemon_helper_call_is_rejected(self):
         sources = dict(self.sources)
         name = check.FILES['main']
-        marker = '    let repos = match store::list_repos(client).await {'
+        marker = '    let repos = store::list_repos(client).await?;'
         changed = sources[name].replace(marker, '    unregistered_maintenance();\n' + marker, 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed + '\nfn unregistered_maintenance() {}\n'
@@ -91,6 +91,7 @@ class DaemonCheck(unittest.TestCase):
         for before, after in [('LISTEN muninn_repos_changed', 'LISTEN other_channel'),
                               ('std::time::Duration::from_secs(60)', 'std::time::Duration::from_secs(61)')]:
             sources = dict(self.sources)
+            name = check.FILES['pool' if before.startswith('LISTEN') else 'main']
             changed = sources[name].replace(before, after, 1)
             self.assertNotEqual(changed, sources[name])
             sources[name] = changed
@@ -100,7 +101,7 @@ class DaemonCheck(unittest.TestCase):
     def test_missing_closed_listener_handling_is_rejected(self):
         sources = dict(self.sources)
         name = check.FILES['main']
-        changed = sources[name].replace('*notifications_open = false', '*notifications_open = true', 1)
+        changed = sources[name].replace('lease.client().is_closed()', 'false', 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed
         with self.assertRaises(ValueError):
@@ -108,8 +109,8 @@ class DaemonCheck(unittest.TestCase):
 
     def test_missing_closed_client_wakeup_is_rejected(self):
         sources = dict(self.sources)
-        name = check.FILES['main']
-        changed = sources[name].replace('wait_for_closed_client(&client)', 'wait_for_dispatch(&mut notify_rx, &mut notifications_open)', 1)
+        name = check.FILES['pool']
+        changed = sources[name].replace('wake.notify_one();', 'drop(wake);', 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed
         with self.assertRaises(ValueError):
@@ -117,8 +118,8 @@ class DaemonCheck(unittest.TestCase):
 
     def test_closed_receiver_guard_cannot_be_removed(self):
         sources = dict(self.sources)
-        name = check.FILES['main']
-        changed = sources[name].replace('rx.recv(), if *notifications_open', 'rx.recv()', 1)
+        name = check.FILES['pool']
+        changed = sources[name].replace('while let Some(msg) =', 'loop { let msg =', 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed
         with self.assertRaises(ValueError):

@@ -13,6 +13,7 @@
     "Usage": ["cli:usageDays"]
   },
   "config_operations": {
+    "Check": ["cli:globalGet", "cli:policyInspect"],
     "Get": ["cli:globalGet"],
     "Set": ["cli:globalSet"],
     "Edit": ["control:openEditor"],
@@ -102,6 +103,7 @@
       "Usage": ["days"]
     },
     "config_operations": {
+      "Check": ["path"],
       "Get": ["key"],
       "Set": ["assignments"],
       "Edit": [],
@@ -138,6 +140,7 @@
       "Usage": {"days": {"attributes": ["#[arg(long,default_value_t=30)]"], "type": "i64"}}
     },
     "config_operations": {
+      "Check": {"path": {"attributes": [], "type": "Option<std::path::PathBuf>"}},
       "Get": {"key": {"attributes": [], "type": "Option<String>"}},
       "Set": {"assignments": {"attributes": ["#[arg(value_name=\"KEY=VALUE\",required=true)]"], "type": "Vec<String>"}},
       "Edit": {},

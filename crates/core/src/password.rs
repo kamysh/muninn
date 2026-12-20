@@ -9,12 +9,25 @@ pub(crate) fn resolve(
     database: &str,
     user: &str,
 ) -> Option<String> {
+    resolve_with_source(configured, passfile, host, port, database, user)
+        .map(|(_, password)| password)
+}
+
+pub(crate) fn resolve_with_source(
+    configured: Option<&str>,
+    passfile: Option<&str>,
+    host: &str,
+    port: u16,
+    database: &str,
+    user: &str,
+) -> Option<(&'static str, String)> {
     configured
-        .map(str::to_owned)
+        .map(|password| ("config.toml", password.to_owned()))
         .or_else(|| {
             std::env::var("PGPASSWORD")
                 .ok()
                 .filter(|value| !value.is_empty())
+                .map(|password| ("PGPASSWORD", password))
         })
         .or_else(|| {
             let path = passfile
@@ -38,7 +51,7 @@ pub(crate) fn resolve(
                 }
             }
             let content = std::fs::read_to_string(path).ok()?;
-            lookup(&content, host, port, database, user)
+            lookup(&content, host, port, database, user).map(|password| ("password file", password))
         })
 }
 

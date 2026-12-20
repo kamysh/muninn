@@ -75,16 +75,17 @@ class CatalogCheck(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validate(sources=sources)
 
-    def test_changed_global_scope_flag_is_rejected(self):
+    def test_exposing_a_global_mutation_id_is_rejected(self):
         sources = dict(self.sources)
         name = 'crates/cli/src/main.rs'
-        changed = sources[name].replace('#[arg(long, global = true)]', '#[arg(long, global = false)]', 1)
-        self.assertNotEqual(changed, sources[name])
-        sources[name] = changed
-        with self.assertRaises(ValueError):
+        original = 'struct Cli {'
+        self.assertIn(original, sources[name])
+        sources[name] = sources[name].replace(
+            original, original + '\n    #[arg(long, global = true)] mutation_id: Option<uuid::Uuid>,', 1)
+        with self.assertRaisesRegex(ValueError, 'caller-supplied mutation ID'):
             self.validate(sources=sources)
 
-    def test_global_settings_scope_stays_global_independently_of_mutation_id(self):
+    def test_changed_global_scope_flag_is_rejected(self):
         sources = dict(self.sources)
         name = 'crates/cli/src/main.rs'
         original = '#[arg(long, global = true)]\n    global: bool'

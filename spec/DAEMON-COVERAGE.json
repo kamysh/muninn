@@ -24,41 +24,36 @@
   },
   "calls": {
     "main:main": {
-      "requests::recover": {"count": 1, "targets": ["job:recoverOperation"]},
-      "tokio::spawn": {"count": 1, "targets": ["job:recoverOperation"]},
-      "db::connect_with_app_name": {"count": 1, "targets": ["control:startup"]},
-      "db::exit_on_migration_failure": {"count": 1, "targets": ["control:startup"]},
+      ".acquire": {"count": 1, "targets": ["control:startup"]},
+      ".recycle": {"count": 1, "targets": ["control:startup"]},
       "db::run_migrations": {"count": 1, "targets": ["job:preparePublic"]},
-      "reconnect_dispatch": {"count": 2, "targets": ["control:startup", "control:notification"]},
-      "scan_and_dispatch": {"count": 3, "targets": ["job:fleetScan"]},
+      "requests::recover": {"count": 1, "targets": ["job:recoverOperation"]},
+      "scan_and_dispatch": {"count": 1, "targets": ["job:fleetScan"]},
       "tokio::signal::ctrl_c": {"count": 4, "targets": ["control:shutdown"]},
-      "tokio::time::sleep": {"count": 3, "targets": ["control:startup", "control:notification"]},
-      "wait_for_closed_client": {"count": 1, "targets": ["control:notification", "job:fleetScan"]},
+      "tokio::spawn": {"count": 1, "targets": ["job:recoverOperation"]},
+      "tokio::time::sleep": {"count": 2, "targets": ["control:startup", "control:notification"]},
       "wait_for_dispatch": {"count": 1, "targets": ["control:notification", "job:fleetScan"]}
-    },
-    "main:reconnect_dispatch": {
-      "db::connect_listener": {"count": 1, "targets": ["control:startup", "control:notification"]},
-      "db::connect_with_app_name": {"count": 1, "targets": ["control:startup", "control:notification"]}
-    },
-    "main:wait_for_closed_client": {
-      "tokio::time::sleep": {"count": 1, "targets": ["control:notification", "job:fleetScan"]}
     },
     "main:wait_for_dispatch": {
       "tokio::time::sleep": {"count": 1, "targets": ["control:notification", "job:fleetScan"]}
     },
     "main:scan_and_dispatch": {
-      "db::connect_with_app_name": {"count": 3, "targets": ["job:reconcileFamily", "job:watchBatch", "job:embedCode"]},
+      ".is_closed": {"count": 3, "targets": ["control:notification"]},
+      ".acquire": {"count": 5, "targets": ["job:fleetScan", "job:embedCode", "job:embedNote", "job:reconcileFamily"]},
+      ".query_opt": {"count": 1, "targets": ["job:handoff"]},
+      ".recycle": {"count": 8, "targets": ["job:fleetScan", "job:embedCode", "job:embedNote", "job:reconcileFamily"]},
+      ".spare": {"count": 1, "targets": ["job:handoff"]},
       "db::run_repo_migrations": {"count": 1, "targets": ["job:prepareFamily"]},
       "family_store::retire_if_missing": {"count": 1, "targets": ["job:reclaimRetired"]},
       "index_repo": {"count": 1, "targets": ["job:reconcileFamily"]},
-      "pipeline::backfill_once": {"count": 1, "targets": ["job:embedCode"]},
       "knowledge::retry_note": {"count": 1, "targets": ["job:embedNote"]},
+      "pipeline::backfill_once": {"count": 1, "targets": ["job:embedCode"]},
       "store::has_pending_embeddings": {"count": 1, "targets": ["job:embedCode", "job:embedNote"]},
       "store::is_preempt_requested": {"count": 1, "targets": ["job:handoff"]},
       "store::list_repos": {"count": 1, "targets": ["job:fleetScan"]},
       "store::notify_repos_changed": {"count": 1, "targets": ["control:notification"]},
       "store::repo_schema": {"count": 1, "targets": ["job:prepareFamily"]},
-      "store::try_lock": {"count": 1, "targets": ["job:handoff"]},
+      "store::try_lock_writer": {"count": 1, "targets": ["job:handoff"]},
       "store::unlock": {"count": 2, "targets": ["job:handoff"]},
       "tokio::spawn": {"count": 3, "targets": ["job:reconcileFamily", "job:watchBatch", "job:embedCode"]},
       "tokio::time::interval": {"count": 1, "targets": ["job:handoff"]},
@@ -66,19 +61,20 @@
       "watcher::watch_repo": {"count": 1, "targets": ["job:watchBatch"]}
     },
     "watcher:watch_repo": {
-      "db::run_repo_migrations": {"count": 1, "targets": ["job:prepareFamily"]},
+      ".acquire": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
+      ".recycle": {"count": 2, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       "index_file": {"count": 1, "targets": ["job:analyzeFile"]},
-      "notify::recommended_watcher": {"count": 1, "targets": ["job:watchBatch"]},
+      "pipeline::index_repo": {"count": 1, "targets": ["job:reconcileFamily"]},
       "pipeline::path_excluded": {"count": 2, "targets": ["job:watchBatch"]},
       "store::delete_file_chunks": {"count": 1, "targets": ["job:watchBatch"]},
-      "store::repo_schema": {"count": 1, "targets": ["job:prepareFamily"]},
       "tokio::time::timeout": {"count": 1, "targets": ["job:watchBatch"]},
       "watch_family": {"count": 1, "targets": ["job:reconcileFamily", "job:watchBatch"]}
     },
     "watcher:watch_family": {
+      ".acquire": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       ".completed": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
+      ".recycle": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       ".select": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
-      "notify::recommended_watcher": {"count": 1, "targets": ["job:watchBatch"]},
       "pipeline::index_repo": {"count": 1, "targets": ["job:reconcileFamily"]},
       "tokio::time::Instant::now": {"count": 5, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       "tokio::time::sleep": {"count": 2, "targets": ["job:watchBatch"]},
@@ -94,6 +90,22 @@
     },
     "logging:flush_stderr": {
       ".flush": {"count": 1, "targets": ["job:flushDiagnostics"]}
+    },
+    "pool:create": {
+      ".notify_one": {"count": 2, "targets": ["control:notification"]},
+      "tokio::spawn": {"count": 1, "targets": ["control:notification"]}
+    },
+    "events:watch": {
+      ".watch": {"count": 1, "targets": ["job:watchBatch"]},
+      "notify::recommended_watcher": {"count": 1, "targets": ["job:watchBatch"]},
+      "route": {"count": 1, "targets": ["job:watchBatch"]}
+    },
+    "events:unwatch": {
+      ".unwatch": {"count": 1, "targets": ["job:watchBatch"]},
+      "drop": {"count": 1, "targets": ["job:watchBatch"]}
+    },
+    "events:route": {
+      ".send": {"count": 2, "targets": ["job:watchBatch"]}
     }
   }
 }

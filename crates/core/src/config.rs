@@ -67,8 +67,7 @@ pub struct DatabaseConfig {
     pub pgpassfile: Option<String>,
 
     // Optional fields — absent means use the driver or pool default.
-    /// If set, used verbatim as the connection string; other fields are ignored
-    /// for host/port/dbname/user but SSL and pool settings still apply.
+    /// Accepted for compatibility. The connection builder ignores this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dsn_override: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,14 +408,12 @@ user   = "YOUR_DB_USER"    # REQUIRED — replace with your PostgreSQL username 
 # ssl_root_cert   = "/path/to/ca.pem"           # CA bundle for server cert verification
 # ssl_client_cert = "/path/to/client-cert.pem"  # client certificate (mutual TLS)
 # ssl_client_key  = "/path/to/client-key.pem"   # client private key  (mutual TLS)
-# max_connections = 10       # connection pool size
-# connect_timeout = 30       # seconds; omit for no timeout
+# max_connections = 10       # shared by all repositories in one watcher
+# connect_timeout = 30       # seconds, default unset except dedicated preparation (10 seconds)
 # application_name = "muninn"  # shown in pg_stat_activity
 
-# If you need a fully custom connection string (e.g. Unix socket, special params),
-# uncomment dsn_override — host/port/dbname/user above are ignored for routing,
-# but ssl_mode and pool settings above still apply on top.
-# dsn_override = "postgresql://alice@localhost:5432/muninn"
+# The legacy dsn_override setting is ignored. Use the fields above.
+# Run muninn config check to inspect the effective settings.
 
 # ── Embeddings ────────────────────────────────────────────────────────────────
 # Embeddings power semantic (vector) search.  Choose one backend:
@@ -603,6 +600,44 @@ pub fn toml_get(content: &str, key: &str) -> anyhow::Result<Option<String>> {
         None => item.to_string().trim().to_string(),
     };
     Ok(Some(rendered))
+}
+
+/// Test explicit presence without rendering values, including credentials.
+/// Defaults cannot be distinguished from explicit equal values after deserialization.
+pub fn configured_keys(content: &str) -> anyhow::Result<impl Fn(&str) -> bool> {
+    let tree: toml::Value =
+        toml::from_str(content).map_err(|_| anyhow::anyhow!("invalid Muninn config TOML"))?;
+    Ok(move |key: &str| {
+        key.split('.')
+            .try_fold(&tree, |node, part| node.get(part))
+            .is_some()
+    })
+}
+
+impl DatabaseConfig {
+    pub fn check_tls(&self) -> anyhow::Result<()> {
+        crate::tls::connector(
+            &self.ssl_mode.unwrap_or(SslMode::Prefer),
+            self.ssl_root_cert.as_deref(),
+            self.ssl_client_cert.as_deref(),
+            self.ssl_client_key.as_deref(),
+        )
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("database TLS configuration failed: {}", e))
+    }
+
+    /// Only disclose the source. Follow the driver's password precedence and file checks.
+    pub fn password_source(&self) -> Option<&'static str> {
+        crate::password::resolve_with_source(
+            self.password.as_deref(),
+            self.pgpassfile.as_deref(),
+            &self.host,
+            self.port,
+            &self.dbname,
+            &self.user,
+        )
+        .map(|(source, _)| source)
+    }
 }
 
 #[cfg(test)]

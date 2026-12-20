@@ -29,7 +29,6 @@ pub trait Backend {
     }
 }
 pub struct Database<F> {
-    pub mutation_id: Option<uuid::Uuid>,
     pub retry: Option<(Value, uuid::Uuid)>,
     pub client: Client,
     pub config: GlobalConfig,
@@ -50,7 +49,6 @@ impl<F> Database<F> {
             .as_ref()
             .filter(|(old, _)| old == &input)
             .map(|(_, id)| *id)
-            .or_else(|| self.mutation_id.take())
             .unwrap_or_else(uuid::Uuid::new_v4);
         self.retry = Some((input.clone(), id));
         muninn_core::mutation::Attempt::begin(&self.config.database, id, input).await
