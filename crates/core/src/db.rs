@@ -319,6 +319,7 @@ mod migration_tests {
                     "knowledge-family-scopes",
                     "mcp-request-owners",
                     "shared-search-slots",
+                    "mutation-receipts",
                 ],
             ),
             (
@@ -342,6 +343,7 @@ mod migration_tests {
                     "repo-policy-file-limits",
                     "repo-structural-analysis-revision",
                     "repo-vector-revision",
+                    "repo-vector-generation",
                 ],
             ),
         ] {

@@ -227,6 +227,12 @@ pub async fn unregister_repo(client: &mut Client, repo_id: Uuid) -> Result<()> {
     ))
     .await?;
     notify_repos_changed(tx.client()).await?;
+    crate::mutation::seal(
+        &tx,
+        None,
+        &serde_json::json!({"unregistered":true,"family_id":repo_id}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -293,6 +299,12 @@ async fn delete_family(client: &mut Client, repo_id: Uuid, forget_notes: bool) -
         .await?;
     tx.execute("DELETE FROM public.repos WHERE id=$1", &[&repo_id])
         .await?;
+    crate::mutation::seal(
+        &tx,
+        None,
+        &serde_json::json!({"forgotten":forget_notes,"family_id":repo_id}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -459,10 +471,13 @@ pub async fn has_pending_embeddings(client: &Client, repo_id: Uuid) -> Result<bo
     Ok(client
         .query_one(
             &format!(
-                "SELECT EXISTS(SELECT FROM {} WHERE embedding_state='pending')",
+                "SELECT EXISTS(SELECT FROM {} WHERE embedding_state='pending')
+                 OR EXISTS(SELECT FROM public.knowledge k JOIN public.repos r ON r.id=k.family_id
+                    WHERE k.family_id=$1 AND k.embedding IS NULL AND r.family_key IS NOT NULL
+                    AND r.indexing_enabled_at IS NOT NULL AND NOT r.paused AND r.retired_at IS NULL)",
                 chunks_ref(repo_id)
             ),
-            &[],
+            &[&repo_id],
         )
         .await?
         .get(0))
@@ -595,7 +610,11 @@ pub async fn mark_unindexed(client: &Client, repo_id: Uuid) -> Result<()> {
 }
 
 /// Set or clear a repo's paused flag. Spec: Muninn.Index.daemonDecision.
-pub async fn set_paused(client: &Client, repo_id: Uuid, paused: bool) -> Result<()> {
+pub async fn set_paused(
+    client: &impl tokio_postgres::GenericClient,
+    repo_id: Uuid,
+    paused: bool,
+) -> Result<()> {
     client
         .execute(
             r#"UPDATE repos SET paused = $2 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,771913))) gate WHERE id = $1"#,

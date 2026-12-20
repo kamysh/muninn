@@ -218,7 +218,7 @@ pub async fn upsert_scoped(
 }
 
 /// Delete a knowledge item by id. Returns true if found and deleted.
-pub async fn delete(client: &Client, id: Uuid) -> Result<bool> {
+pub async fn delete(client: &impl GenericClient, id: Uuid) -> Result<bool> {
     let n = client
         .execute(
             "DELETE FROM knowledge WHERE id = $1 AND family_id IS NULL",
@@ -446,4 +446,91 @@ fn knowledge_to_search_result(r: &KnowledgeResult) -> SearchResult {
             content_hash: None,
         },
     }
+}
+
+/// One step of a watcher pass. Move past even a rejected input so that a
+/// permanently failing note cannot starve other notes. Restart from the
+/// beginning on the next scan. No transaction spans provider I/O.
+pub async fn retry_note(
+    client: &mut Client,
+    family: Uuid,
+    revision: u64,
+    dimension: usize,
+    provider: &dyn crate::embeddings::EmbeddingBackend,
+    after: &mut Option<Uuid>,
+) -> Result<bool> {
+    let schema = crate::store::repo_schema(family);
+    let Some(row) = client
+        .query_opt(
+            &format!(
+                "SELECT n.id,n.title,n.body FROM public.knowledge n
+         JOIN public.repos r ON r.id=n.family_id
+         JOIN {schema}.family_policy p ON p.singleton
+         WHERE n.family_id=$1 AND n.embedding IS NULL AND ($2::uuid IS NULL OR n.id>$2)
+         AND r.retired_at IS NULL AND NOT r.paused AND r.indexing_enabled_at IS NOT NULL
+         AND r.schema_state='ready' AND r.family_key IS NOT NULL
+         AND r.embedding_dim=$3 AND p.current_revision=$4 ORDER BY n.id LIMIT 1"
+            ),
+            &[
+                &family,
+                &*after,
+                &i32::try_from(dimension)?,
+                &i64::try_from(revision)?,
+            ],
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    let id: Uuid = row.get(0);
+    *after = Some(id);
+    let title: String = row.get(1);
+    let body: String = row.get(2);
+    let texts = [format!("{title}\n{body}")];
+    let vectors =
+        tokio::time::timeout(std::time::Duration::from_secs(60), provider.embed(&texts)).await??;
+    let [embedding] = vectors.as_slice() else {
+        anyhow::bail!("expected one note vector")
+    };
+    anyhow::ensure!(
+        embedding.len() == dimension && crate::embeddings::usable_vector(embedding),
+        "invalid note vector"
+    );
+    let tx = client.transaction().await?;
+    let active = tx
+        .query_opt(
+            "SELECT id FROM public.repos WHERE id=$1 AND retired_at IS NULL
+        AND NOT paused AND indexing_enabled_at IS NOT NULL AND schema_state='ready'
+        AND family_key IS NOT NULL AND embedding_dim=$2 FOR SHARE",
+            &[&family, &i32::try_from(dimension)?],
+        )
+        .await?;
+    if active.is_none()
+        || tx
+            .query_opt(
+                &format!(
+                    "SELECT current_revision FROM {schema}.family_policy
+        WHERE singleton AND current_revision=$1 FOR SHARE"
+                ),
+                &[&i64::try_from(revision)?],
+            )
+            .await?
+            .is_none()
+    {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE public.knowledge SET embedding=$1 WHERE family_id=$2 AND id=$3
+         AND title=$4 AND body=$5 AND embedding IS NULL",
+        &[
+            &Vector::from(embedding.clone()),
+            &family,
+            &id,
+            &title,
+            &body,
+        ],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }

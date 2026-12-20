@@ -106,6 +106,7 @@ pub async fn start_family(ctx: &SearchContext, repo: &str, draft: &Value) -> Res
 pub async fn reindex_family(ctx: &SearchContext, repo: &str) -> Result<Value> {
     let (family_id, root) = resolve_family(ctx, repo).await?;
     let mut client = db::connect(&ctx.config.database).await?;
+    muninn_core::mutation::pin(&client, family_id).await?;
     let (eff, policy) =
         muninn_core::family_policy::runtime::config(&client, family_id, &root, &ctx.config).await?;
     if policy.as_ref().is_some_and(|p| !p.indexing_enabled) {
@@ -132,16 +133,24 @@ pub async fn reindex_family(ctx: &SearchContext, repo: &str) -> Result<Value> {
 /// pause_family / resume_family: saved authorization state.
 pub async fn pause_family(ctx: &SearchContext, repo: &str) -> Result<Value> {
     let (family_id, _) = resolve_family(ctx, repo).await?;
-    let client = ctx.client.as_ref();
-    store::set_paused(client, family_id, true).await?;
-    Ok(json!({"paused": true, "family_id": family_id}))
+    let mut connection = db::connect(&ctx.config.database).await?;
+    let tx = connection.transaction().await?;
+    store::set_paused(&tx, family_id, true).await?;
+    let result = json!({"paused":true,"family_id":family_id});
+    muninn_core::mutation::seal(&tx, Some(family_id), &result).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub async fn resume_family(ctx: &SearchContext, repo: &str) -> Result<Value> {
     let (family_id, _) = resolve_family(ctx, repo).await?;
-    let client = ctx.client.as_ref();
-    store::set_paused(client, family_id, false).await?;
-    Ok(json!({"paused": false, "family_id": family_id}))
+    let mut connection = db::connect(&ctx.config.database).await?;
+    let tx = connection.transaction().await?;
+    store::set_paused(&tx, family_id, false).await?;
+    let result = json!({"paused":false,"family_id":family_id});
+    muninn_core::mutation::seal(&tx, Some(family_id), &result).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// cancel_work: remove accepted work for one operation; committed results stay.
@@ -158,21 +167,53 @@ pub async fn cancel_work(ctx: &SearchContext, repo: &str, operation_id: &str) ->
                 owned_control::finish_receipt(&tx, &schema, &id, &json!({"cancelled": true}))
                     .await?;
             crate::requests::release(&tx, &id).await?;
+            let result = json!({"cancelled": removed > 0, "removed_rows": removed});
+            muninn_core::mutation::seal(&tx, Some(family_id), &result).await?;
             tx.commit().await?;
-            return Ok(json!({"cancelled": removed > 0, "removed_rows": removed}));
+            return Ok(result);
         }
     }
-    let removed = owned_control::cancel_accepted_work(client, &schema, operation_id).await?;
-    Ok(json!({"cancelled": removed > 0, "removed_rows": removed}))
+    let mut connection = db::connect(&ctx.config.database).await?;
+    let tx = connection.transaction().await?;
+    let removed = owned_control::cancel_accepted_work(&tx, &schema, operation_id).await?;
+    let result = json!({"cancelled":removed>0,"removed_rows":removed});
+    muninn_core::mutation::seal(&tx, Some(family_id), &result).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// inspect_status: the family's registration, indexing and usage snapshot.
 pub async fn inspect_status(ctx: &SearchContext, repo: &str) -> Result<Value> {
-    let (_, root) = resolve_family(ctx, repo).await?;
+    let (family, root) = resolve_family(ctx, repo).await?;
     let mut client = db::connect(&ctx.config.database).await?;
-    let data = readonly::query(&mut client, &root, Operation::Inspect, None)
-        .await
-        .map_err(|e| anyhow!(e.to_string()))?;
+    let tx = client
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    tx.batch_execute("SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'")
+        .await?;
+    let context = readonly::resolve(&tx, &root).await?;
+    anyhow::ensure!(
+        context.view.as_ref().map(|v| v.family_id) == Some(family),
+        "family changed during status inspection"
+    );
+    let mut data = context.document();
+    data["selection_maintenance"] = muninn_core::maintenance::status(&tx, family).await?;
+    let row = tx
+        .query_one(
+            "SELECT indexing_enabled_at IS NOT NULL, paused, ever_indexed,
+          indexing_enabled_at IS NOT NULL AND indexed_at IS NULL,
+          (SELECT count(*) FROM public.mcp_usage WHERE repo_path=$2)
+          FROM public.repos WHERE id=$1 AND retired_at IS NULL",
+            &[&family, &repo],
+        )
+        .await?;
+    data["indexing"] = json!({"enabled":row.get::<_,bool>(0), "paused":row.get::<_,bool>(1),
+        "ever_indexed":row.get::<_,bool>(2), "pending":row.get::<_,bool>(3)});
+    data["recorded_usage"] = json!({"scope":"exact_path","path":repo,"count":row.get::<_,i64>(4)});
+    tx.rollback().await?;
     Ok(data)
 }
 
@@ -228,6 +269,9 @@ pub async fn continue_request(
     message: Option<String>,
 ) -> Result<Value> {
     let client = ctx.client.as_ref();
+    if let Some(result) = muninn_core::mutation::lookup(client, operation_id).await? {
+        return Ok(json!({"resumed":true,"finished":true,"result":result}));
+    }
     let marker = owned_control::marker_exists(client, operation_id).await?;
     if marker {
         return Ok(json!({

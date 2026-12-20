@@ -8,6 +8,7 @@ mod git_ignore;
 pub mod graph;
 pub mod knowledge;
 pub mod maintenance;
+pub mod mutation;
 pub mod owned_control;
 pub mod parser;
 mod password;

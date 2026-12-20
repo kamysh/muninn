@@ -210,7 +210,9 @@ pub async fn apply(client: &mut Client, id: Uuid, request: &ApplyRequest) -> Res
     request.validate()?;
     let tx = client.transaction().await?;
     lock(&tx).await?;
-    apply_locked(tx, id, request).await
+    let result = apply_locked(&tx, id, request).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// Path-based command guard: resolve the current family while holding the same
@@ -241,7 +243,7 @@ pub async fn apply_path(
             "finish the interrupted add before changing policy",
         ));
     }
-    let result = apply_locked(tx, id, request).await?;
+    let result = apply_locked(&tx, id, request).await?;
     let scheduled = result.reconciliation_needed && result.view.indexing_enabled;
     context.view = Some(result.view);
     let mut document = context.document();
@@ -249,11 +251,13 @@ pub async fn apply_path(
     document["impact"] = json!(result.impact);
     document["reconciliation_needed"] = json!(result.reconciliation_needed);
     document["reconciliation_scheduled"] = json!(scheduled);
+    crate::mutation::seal(&tx, Some(id), &document).await?;
+    tx.commit().await?;
     Ok(document)
 }
 
 async fn apply_locked(
-    tx: tokio_postgres::Transaction<'_>,
+    tx: &tokio_postgres::Transaction<'_>,
     id: Uuid,
     request: &ApplyRequest,
 ) -> Result<ApplyResult> {
@@ -266,8 +270,8 @@ async fn apply_locked(
     )
     .await
     .map_err(|_| PolicyError::new("database_error", "cannot lock policy revision"))?;
-    let family = family(&tx, id).await?;
-    let view = read(&tx, &family).await?.ok_or_else(|| {
+    let family = family(tx, id).await?;
+    let view = read(tx, &family).await?.ok_or_else(|| {
         PolicyError::new(
             "policy_not_initialized",
             "family policy has not been initialized",
@@ -276,7 +280,6 @@ async fn apply_locked(
     guards(&view, request)?;
     let impact = changed(&view, request);
     if impact.is_none() {
-        tx.commit().await?;
         return Ok(ApplyResult {
             view,
             changed: false,
@@ -321,15 +324,14 @@ async fn apply_locked(
         .await?;
     }
     if impact == Some(Impact::Selection) && view.indexing_enabled {
-        crate::maintenance::request_family(&tx, id)
+        crate::maintenance::request_family(tx, id)
             .await
             .map_err(|_| {
                 PolicyError::new("database_error", "cannot record selection maintenance")
             })?;
     }
-    wake(&tx, id).await?;
-    let view = read(&tx, &family).await?.ok_or_else(invalid_storage)?;
-    tx.commit().await?;
+    wake(tx, id).await?;
+    let view = read(tx, &family).await?.ok_or_else(invalid_storage)?;
     Ok(ApplyResult {
         view,
         changed: true,
@@ -424,8 +426,10 @@ pub async fn recreate_profile(
     )
     .await?;
     wake(&tx, id).await?;
+    let result = json!({"recreated": true, "family_id": id, "revision": revision});
+    crate::mutation::seal(&tx, Some(id), &result).await?;
     tx.commit().await?;
-    Ok(json!({"recreated": true, "family_id": id, "revision": revision}))
+    Ok(result)
 }
 
 /// Convert the registered directory in place when it becomes a primary Git
@@ -504,6 +508,8 @@ pub async fn convert_directory(
         crate::maintenance::request_family(&tx, id).await?;
     }
     wake(&tx, id).await?;
+    let result = json!({"converted": true, "family_id": id, "revision": view.revision});
+    crate::mutation::seal(&tx, Some(id), &result).await?;
     tx.commit().await?;
-    Ok(json!({"converted": true, "family_id": id, "revision": view.revision}))
+    Ok(result)
 }

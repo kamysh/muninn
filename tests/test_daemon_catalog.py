@@ -18,7 +18,7 @@ class DaemonCheck(unittest.TestCase):
     def setUpClass(cls):
         cls.manifest = json.loads((ROOT / 'spec/DAEMON-COVERAGE.json').read_text(), object_pairs_hook=check.cli.unique_pairs)
         cls.inputs = (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text()
-        cls.inventory = (ROOT / 'spec/Muninn/CatalogSources.agda').read_text()
+        cls.inventory = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
         cls.sources = {filename: (ROOT / filename).read_text() for filename in check.FILES.values()}
         sites = check.formal_sites(cls.inventory)
         cls.definitions = {site['path']: (ROOT / site['path']).read_text()

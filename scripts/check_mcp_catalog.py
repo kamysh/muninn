@@ -285,7 +285,7 @@ def main():
     planned += [('conversationContinuation', continuations[0])]
     check('all formal wire names', [name for _, name in declarations + planned],
           [name for _, name in declarations + planned])
-    inventory = (ROOT / 'spec/Muninn/CatalogSources.agda').read_text()
+    inventory = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
     sites = re.findall(r'^mcpSite\s+(\w+)\s*=\s*site\s+mcpTools\s+"([^"\\]+)"\s*$', inventory, re.M)
     check('formal source sites', [constructor for constructor, _ in declarations],
           [constructor for constructor, _ in sites])

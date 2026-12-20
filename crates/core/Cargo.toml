@@ -44,14 +44,14 @@ tokio = { workspace = true }
 ignore = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
-# Local embedding backend: model2vec static embeddings (pure Rust — no ONNX
-# runtime, no native ML lib, no ABI/version pinning). `fancy-regex` instead of
-# the default `onig` keeps the tokenizer dependency pure-Rust (no oniguruma C).
-model2vec-rs = { version = "0.2.1", default-features = false, features = ["hf-hub", "fancy-regex"] }
+# Same tokenizer and Hub versions as the Model2Vec reference encoder.
+hf-hub = { version = "0.4.3", default-features = false, features = ["ureq"] }
+tokenizers = { version = "0.21.4", default-features = false, features = ["fancy-regex", "progressbar", "esaxx_fast"] }
 pgvector = { version = "0.4.2", features = ["postgres"] }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+model2vec-rs = { version = "0.2.1", default-features = false, features = ["hf-hub", "fancy-regex"] }
 quickcheck = { workspace = true }
 quickcheck_macros = { workspace = true }
 tempfile = "3.27.0"

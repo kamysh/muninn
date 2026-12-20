@@ -29,11 +29,32 @@ pub trait Backend {
     }
 }
 pub struct Database<F> {
+    pub mutation_id: Option<uuid::Uuid>,
+    pub retry: Option<(Value, uuid::Uuid)>,
     pub client: Client,
     pub config: GlobalConfig,
     pub path: PathBuf,
     pub add_mode: bool,
     pub prepare: F,
+}
+
+impl<F> Database<F> {
+    async fn attempt(
+        &mut self,
+        kind: &str,
+        args: Value,
+    ) -> policy::Result<muninn_core::mutation::Attempt> {
+        let input = muninn_core::mutation::intent(kind, &self.path, args);
+        let id = self
+            .retry
+            .as_ref()
+            .filter(|(old, _)| old == &input)
+            .map(|(_, id)| *id)
+            .or_else(|| self.mutation_id.take())
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        self.retry = Some((input.clone(), id));
+        muninn_core::mutation::Attempt::begin(&self.config.database, id, input).await
+    }
 }
 
 fn accept_refreshed_config(current: &mut GlobalConfig, latest: GlobalConfig) -> policy::Result<()> {
@@ -142,33 +163,59 @@ where
                 .revision()
                 .ok_or_else(|| error("not_registered", "save the family before starting"))?,
         };
-        crate::writes::start_configured_with_progress(
-            &mut self.client,
-            &self.config,
-            &self.path,
-            &request,
-            progress,
-        )
-        .await
+        let attempt = self.attempt("start", json!(request)).await?;
+        let result = attempt
+            .run(crate::writes::start_configured_with_progress(
+                &mut self.client,
+                &self.config,
+                &self.path,
+                &request,
+                progress,
+            ))
+            .await?;
+        self.retry = None;
+        Ok(result)
     }
     async fn save(&mut self, draft: &Draft) -> policy::Result<Value> {
         refresh_config(&mut self.config)?;
-        let mut data = if let Some(family_id) = draft.family_id() {
-            let request = policy::ApplyRequest::parse(&draft.request().to_string())?;
-            let mut receipt = policy::apply_path(&mut self.client, &self.path, &request).await?;
-            if self.add_mode {
-                // The policy receipt remains authoritative if associating the
-                // selected checkout subsequently fails. Never report rollback.
-                let association = async {
-                    let context = readonly::resolve(&self.client, &self.path).await?;
-                    if context.view.as_ref().map(|v| v.family_id) != Some(family_id) {
-                        return Err(error("family_conflict", "path changed after saving policy"));
-                    }
-                    let identity = CheckoutIdentity::discover(&context.root)
-                        .await
-                        .map_err(|_| error("invalid_path", "cannot discover selected checkout"))?;
-                    let checkout =
-                        family_store::register_checkout(&mut self.client, family_id, &identity)
+        let kind = if draft.family_id().is_some() {
+            "apply_policy"
+        } else {
+            "register_family"
+        };
+        if kind == "register_family" {
+            muninn_core::db::run_migrations(&mut self.client)
+                .await
+                .map_err(|_| error("database_error", "cannot prepare registration"))?;
+        }
+        let attempt = self.attempt(kind, draft.request()).await?;
+        let mut data = attempt
+            .run(async {
+                let receipt = if let Some(family_id) = draft.family_id() {
+                    let request = policy::ApplyRequest::parse(&draft.request().to_string())?;
+                    let mut receipt =
+                        policy::apply_path(&mut self.client, &self.path, &request).await?;
+                    if self.add_mode {
+                        // The policy receipt remains authoritative if associating the
+                        // selected checkout subsequently fails. Never report rollback.
+                        let association = async {
+                            let context = readonly::resolve(&self.client, &self.path).await?;
+                            if context.view.as_ref().map(|v| v.family_id) != Some(family_id) {
+                                return Err(error(
+                                    "family_conflict",
+                                    "path changed after saving policy",
+                                ));
+                            }
+                            let identity = CheckoutIdentity::discover(&context.root)
+                                .await
+                                .map_err(|_| {
+                                    error("invalid_path", "cannot discover selected checkout")
+                                })?;
+                            let checkout = family_store::register_checkout(
+                                &mut self.client,
+                                family_id,
+                                &identity,
+                            )
                             .await
                             .map_err(|_| {
                                 error(
@@ -176,39 +223,43 @@ where
                                     "policy saved; checkout association failed",
                                 )
                             })?;
-                    Ok(checkout)
-                }
-                .await;
-                match association {
-                    Ok(checkout) => {
-                        receipt["checkout_id"] = json!(checkout.token.id);
-                        receipt["checkout"]["checkout_id"] = json!(checkout.token.id);
-                        receipt["checkout"]["registration_state"] =
-                            json!(checkout.registration_state.as_str());
-                        receipt["checkout"]["paused"] = json!(checkout.paused);
+                            Ok(checkout)
+                        }
+                        .await;
+                        match association {
+                            Ok(checkout) => {
+                                receipt["checkout_id"] = json!(checkout.token.id);
+                                receipt["checkout"]["checkout_id"] = json!(checkout.token.id);
+                                receipt["checkout"]["registration_state"] =
+                                    json!(checkout.registration_state.as_str());
+                                receipt["checkout"]["paused"] = json!(checkout.paused);
+                            }
+                            Err(error) => receipt["registration_error"] = json!(error),
+                        }
                     }
-                    Err(error) => receipt["registration_error"] = json!(error),
-                }
-            }
-            receipt
-        } else {
-            let request = policy::InitialRequest::parse(&draft.request().to_string())?;
-            let initial: policy::Policy = serde_json::from_value(draft.base["policy"].clone())
-                .map_err(|_| {
-                    error(
-                        "invalid_stored_policy",
-                        "Cannot read the initial policy snapshot",
+                    receipt
+                } else {
+                    let request = policy::InitialRequest::parse(&draft.request().to_string())?;
+                    let initial: policy::Policy =
+                        serde_json::from_value(draft.base["policy"].clone()).map_err(|_| {
+                            error(
+                                "invalid_stored_policy",
+                                "Cannot read the initial policy snapshot",
+                            )
+                        })?;
+                    policy::registration::add_with_creation(
+                        &mut self.client,
+                        &self.prepare,
+                        &self.path,
+                        Some(&request),
+                        |_| Ok((initial, draft.defaults.clone())),
                     )
-                })?;
-            policy::registration::add_with_creation(
-                &mut self.client,
-                &self.prepare,
-                &self.path,
-                Some(&request),
-                |_| Ok((initial, draft.defaults.clone())),
-            )
-            .await?
-        };
+                    .await?
+                };
+                Ok::<_, policy::PolicyError>(receipt)
+            })
+            .await?;
+        self.retry = None;
         enrich_credentials(&mut data, &self.config, false)?;
         Ok(data)
     }

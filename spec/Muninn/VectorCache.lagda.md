@@ -5,8 +5,8 @@ A local search over 100,000 passages of 512 coordinates can expand into
 unnested vector. Keep one compact inventory per process. Cache binary32
 coordinates and precomputed binary64 lengths. An entry has a 224 MiB
 payload limit including IDs and lengths. The 512-coordinate workload
-needs about 198 MiB. Multiple entries would multiply that cost for linked
-checkouts. Drop the old entry before allocating another. The watcher
+needs about 198 MiB. Separate coordinate arrays would multiply that cost for linked
+checkouts. Share coordinates across bounded checkout views. The watcher
 releases its inventory after the recovery queue drains.
 
 A checkout publication number alone is unsafe. Backfill can turn a pending
@@ -75,6 +75,31 @@ module Read (snapshot : Key → Inventory) where
   ... | yes _ | yes _ | no _ = refl
   ... | yes _ | no _ | _ = refl
   ... | no _ | _ | _ = refl
+```
+
+## The same inventory must drive hybrid search
+
+A lexical hit at position one can also be a semantic hit at position
+101. With a ten-result page, stopping each input after 100 hits loses
+its second contribution. Rank the full positive vector list and full
+lexical list in the same snapshot. Apply the vendor factor before
+ordering and count at most three winners per path. On equal weights
+keep first occurrence in vector then text order. Only then take the page.
+Reading passage bodies for every candidate would waste memory. Reading
+only final bodies is safe when their IDs and scores have been fixed
+in that same snapshot.
+
+For every vector ranking function, path map, vendor classification,
+lexical list and page size, switching inventory sources preserves the
+entire fused page. This uses the revision and ownership evidence of
+`faithful`. It does not assume that a prefix preserves fusion.
+
+```agda
+  hybridPage : ∀ (rank : Inventory → List P.Hit) path vendor text n allowed current entry →
+    take n (P.fusion path vendor (rank (select allowed current entry)) text) ≡
+    take n (P.fusion path vendor (rank (snapshot current)) text)
+  hybridPage rank path vendor text n allowed current entry
+    rewrite faithful allowed current entry = refl
 ```
 
 ## Why approximate requests can also use the exhaustive page
@@ -162,4 +187,184 @@ open import Relation.Binary.PropositionalEquality using (_≢_)
 
 changed : ∀ {stamp : ℕ} {before after} → stamp ∉ before → stamp ∈ after → before ≢ after
 changed absent present refl = absent present
+```
+
+## What can be reused between searches?
+
+A connection that owns a ticket lock must close on disconnect. Returning
+it to a pool could leave a worker locked out. Reuse only the TLS connector
+that prepares a new connection. Keep a separate entry for each transport
+mode. Verification modes, explicit roots and client identities rebuild on
+every open so certificate replacement is visible immediately. For the
+remaining modes the trust store does not determine acceptance. Credentials,
+transaction state, advisory locks and connection failures never enter this cache.
+
+Git identity has a shorter lifetime. Within admission, the family lookup
+and publication check may use the same discovery of a canonical directory.
+Start execution with an empty discovery cache even if the same process
+just committed the ticket. A linked worktree could have been replaced in
+between. Recheck ownership against the saved root and administrative
+directory. A failed discovery, a negative answer and an unrelated directory
+are never aliases. Database membership and visibility are always read anew.
+For example, two paths inside one family can have different checkout IDs.
+Caching by family would silently answer from the wrong tree.
+
+For the inventory, store coordinates once per family and chunk generation.
+Each insert or update receives a fresh opaque generation, including an
+update that retains the chunk ID. Treat the complete visible stamp set as
+the validity boundary for checkout membership and coverage. After a change
+refresh the manifest from the same snapshot, reuse only matching generations,
+and read the missing coordinates. An edit to one checkout must neither
+invalidate the meaning of an unchanged coordinate nor leak a new hit to
+another checkout. If a second view would exceed the payload budget, evict
+old views before loading it. Never publish a partial refresh after a read
+failure or cancellation.
+
+The following rule separates reuse of immutable values from decisions
+about which values belong to an answer. The natural number names a complete
+identity in the relevant domain, including the phase for Git. A manifest
+is the ordered list selected by the current snapshot. The proof covers
+arbitrary changes to membership and order, including deletion of every row.
+
+```agda
+open import Data.List using (map)
+open import Relation.Binary.PropositionalEquality using (cong₂)
+
+data Transport : Set where
+  disabled optional preferred required verifyAuthority verifyHost : Transport
+
+shareConnector : Transport → Bool → Bool
+shareConnector _ true = false
+shareConnector verifyAuthority false = false
+shareConnector verifyHost false = false
+shareConnector _ false = true
+
+freshMaterial : ∀ mode → shareConnector mode true ≡ false
+freshMaterial mode = refl
+
+module Reuse (read : ℕ → List Float) where
+  record Slot : Set where
+    constructor stored
+    field identity : ℕ
+          values : List Float
+          valid : values ≡ read identity
+
+  fetch : ℕ → Slot → List Float
+  fetch i (stored j xs _) with i ≟ j
+  ... | yes _ = xs
+  ... | no _ = read i
+
+  exactRow : ∀ i slot → fetch i slot ≡ read i
+  exactRow i (stored j xs proof) with i ≟ j
+  ... | yes refl = proof
+  ... | no _ = refl
+
+  refresh : List ℕ → (ℕ → Slot) → List (List Float)
+  refresh ids slots = map (λ i → fetch i (slots i)) ids
+
+  exactManifest : ∀ ids slots → refresh ids slots ≡ map read ids
+  exactManifest [] slots = refl
+  exactManifest (i ∷ ids) slots =
+    cong₂ _∷_ (exactRow i (slots i)) (exactManifest ids slots)
+
+discovery : ℕ → ℕ → ℕ → ℕ → Bool
+discovery phase directory savedPhase savedDirectory
+  with phase ≟ savedPhase | directory ≟ savedDirectory
+... | yes _ | yes _ = true
+... | _ | _ = false
+
+newPhase : ∀ p q d e → p ≢ q → discovery p d q e ≡ false
+newPhase p q d e different with p ≟ q | d ≟ e
+... | yes equal | _ = Data.Empty.⊥-elim (different equal)
+... | no _ | _ = refl
+```
+
+## The local encoder
+
+The watcher and MCP read the same published Potion Base 32M files.
+Reading a 123 MiB tensor into a buffer and decoding into a second equally
+large array makes a short allocation overlap the other process's model.
+Instead let the operating system share file pages. Open the model once,
+check the expected artifact and read only requested rows into private
+buffers. Pin the open file across pathname replacement and reject a short
+or altered row. Reopening a changed artifact requires validation. This
+avoids dangling borrowed slices and lets the operating system evict cold
+pages. A request pays for row reads, so measure indexing as well as search.
+
+Keep the existing tokenizer, character and token limits, unknown-token
+filter, binary32 mean and normalization. Repeated IDs contribute repeatedly.
+For example, a sequence containing the same word twice and another once
+has three terms. Deduplicating lookups must preserve that multiplicity.
+The storage rule below passes exactly the same ordered rows to every
+pooling operation. An unreadable row is an error, never a zero vector.
+
+```agda
+module Encoder (weights : ℕ → List Float) where
+  open Reuse weights
+  pooled : ∀ (pool : List (List Float) → List Float) ids slots →
+    pool (refresh ids slots) ≡ pool (map weights ids)
+  pooled pool ids slots = Relation.Binary.PropositionalEquality.cong pool (exactManifest ids slots)
+```
+
+## Refresh and failure boundaries
+
+Use at most two checkout views, evicting the oldest on a third distinct
+checkout. This covers alternating main and linked searches. A third view
+can be reconstructed without duplicating coordinates. A revision change
+discards every view, including counts of pending and waiting chunks.
+When the union overflows, compact to the generations still requested
+before adding rows. Charge each row for the two UUIDs, the binary64 length,
+all binary32 coordinates and two membership offsets. A single oversized
+view goes to the database. If either revision metadata or the generation
+column is missing during upgrade, use that same path.
+
+The local encoder accepts the verified model and tokenizer from
+`minishlab/potion-base-32M` revision
+`1e5a03f8eeb2c98b928fbbd846f22f816360919f`. A new encoder revision
+needs a new equivalence check. A partial or changed file cannot produce a
+successful embedding. For each text take the first 512 times the median
+vocabulary token length in characters, tokenize without special tokens,
+remove unknown IDs and take at most 512 remaining IDs in order. Use the
+upper median of token lengths in UTF-8 bytes. Sum rows in binary32, divide
+by at least one term and normalize with the existing norm floor of 10⁻¹².
+
+```agda
+open import Data.Maybe using (Maybe; just; nothing)
+
+data Route : Set where
+  database compact extend : Route
+
+route : Bool → ℕ → ℕ → Route
+route false _ _ = database
+route true requested combined with requested ≤? limit
+... | no _ = database
+... | yes _ with combined ≤? limit
+...   | yes _ = extend
+...   | no _ = compact
+
+oversized : ∀ metadata request combined → (request ≤ limit → Data.Empty.⊥) →
+            route metadata request combined ≡ database
+oversized false _ _ _ = refl
+oversized true request combined tooLarge with request ≤? limit
+... | no _ = refl
+... | yes fits = Data.Empty.⊥-elim (tooLarge fits)
+
+publish : Bool → Inventory → Maybe Inventory
+publish false _ = nothing
+publish true complete = just complete
+
+failedRefresh : ∀ partial → publish false partial ≡ nothing
+failedRefresh partial = refl
+
+known : ℕ → List ℕ → List ℕ
+known unknown [] = []
+known unknown (i ∷ ids) with unknown ≟ i
+... | yes _ = known unknown ids
+... | no _ = i ∷ known unknown ids
+
+tokens : ℕ → List ℕ → List ℕ
+tokens unknown ids = take 512 (known unknown ids)
+
+tokenBound : ∀ unknown ids → length (tokens unknown ids) ≤ 512
+tokenBound unknown ids = size 512 (known unknown ids)
 ```

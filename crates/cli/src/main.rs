@@ -14,6 +14,9 @@ mod writes;
 #[derive(Parser)]
 #[command(name = "muninn", about = "muninn repository index manager", version)]
 struct Cli {
+    /// Reuse this UUID with the same database mutation after a lost reply
+    #[arg(long, global = true)]
+    mutation_id: Option<uuid::Uuid>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -215,6 +218,7 @@ async fn run_foreground_index(
     // Mark the index owed before doing any work, so an interruption (Ctrl-C,
     // crash, or the advisory lock auto-releasing on a dropped connection) leaves
     // the repo needing a reindex rather than pointing at a half-rebuilt index.
+    muninn_core::mutation::pin(client, repo.id).await?;
     store::mark_unindexed(client, repo.id).await?;
 
     // Bring this repo's schema current via kryzhen before touching its table —
@@ -270,7 +274,7 @@ async fn run_foreground_index(
         _ = tokio::signal::ctrl_c() => {
             println!();
             eprintln!(
-                "Interrupted. Index left incomplete — re-run `muninn reindex {p}` to finish it.",
+                "Foreground indexing stopped. The watcher can finish enabled, unpaused work automatically. To retry manually, run `muninn reindex {p}`.",
                 p = repo_path.display()
             );
             std::process::exit(130);
@@ -403,13 +407,20 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let mutation_id = cli.mutation_id;
+    if mutation_id.is_some()
+        && (matches!(cli.command, Commands::Init { .. })
+            || matches!(&cli.command,Commands::Config{scope,..} if scope.global))
+    {
+        anyhow::bail!("--mutation-id applies only to database mutations");
+    }
     // Family TUI/JSON routes MUST return before legacy migration/indexing startup.
     match &cli.command {
         Commands::Start { path, json, input } => {
             if !*json {
                 eprintln!("Starting indexing for {}…", path.display());
             }
-            let result = writes::start(path, input.is_some(), |event| {
+            let result = writes::start(path, input.is_some(), mutation_id, |event| {
                 if !*json {
                     match event {
                         writes::StartProgress::Phase(message) => eprintln!("{message}"),
@@ -433,7 +444,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Add {
             path, json: false, ..
         } => {
-            return tui::run(path, true).await;
+            return tui::run(path, true, mutation_id).await;
         }
         Commands::Config {
             path: Some(path),
@@ -441,7 +452,7 @@ async fn main() -> anyhow::Result<()> {
             op: None,
             ..
         } => {
-            return tui::run(path, false).await;
+            return tui::run(path, false, mutation_id).await;
         }
         Commands::Config {
             path: Some(_),
@@ -457,7 +468,7 @@ async fn main() -> anyhow::Result<()> {
             input,
             ..
         } => {
-            readonly::finish(writes::add(path, input.is_some()).await);
+            readonly::finish(writes::add(path, input.is_some(), mutation_id).await);
         }
         Commands::Config {
             path: Some(path),
@@ -474,7 +485,7 @@ async fn main() -> anyhow::Result<()> {
                 )));
             }
             if apply.is_some() {
-                readonly::finish(writes::apply(path).await);
+                readonly::finish(writes::apply(path, mutation_id).await);
             }
             let mode = if check.is_some() {
                 readonly::Mode::Check
@@ -513,223 +524,291 @@ async fn main() -> anyhow::Result<()> {
     db::run_migrations(&mut migrate_client).await?;
     drop(migrate_client);
 
-    match cli.command {
-        Commands::Config { .. }
-        | Commands::Preflight { .. }
-        | Commands::Start { .. }
-        | Commands::Add { .. } => {
-            unreachable!("family/global commands dispatched before migrations")
-        }
+    use muninn_core::mutation;
+    use serde_json::json;
+    let intent = match &cli.command {
+        Commands::Pause { path } => Some(json!(["pause", path])),
+        Commands::Resume { path } => Some(json!(["resume", path])),
+        Commands::Reindex { path, all, detach } => Some(json!(["reindex", path, all, detach])),
+        _ => None,
+    };
+    let attempt = if let Some(input) = intent {
+        Some(
+            mutation::Attempt::begin(
+                &cfg.database,
+                mutation_id.unwrap_or_else(uuid::Uuid::new_v4),
+                input,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let action = async {
+        match cli.command {
+            Commands::Config { .. }
+            | Commands::Preflight { .. }
+            | Commands::Start { .. }
+            | Commands::Add { .. } => {
+                unreachable!("family/global commands dispatched before migrations")
+            }
 
-        Commands::Reindex { path, all, detach } => {
-            if all {
-                // Fleet operation: always detached. Visibility via `muninn status`.
-                client
-                    .execute(
+            Commands::Reindex { path, all, detach } => {
+                if all {
+                    // Fleet operation: always detached. Visibility via `muninn status`.
+                    let tx = client.transaction().await?;
+                    tx.execute(
                         "UPDATE repos SET indexed_at = NULL WHERE retired_at IS NULL",
                         &[],
                     )
                     .await?;
-                store::notify_repos_changed(&client).await?;
-                println!("Marked all repos for reindex. The daemon will pick them up shortly.");
-            } else if let Some(p) = path {
-                let resolved = muninn_core::repo_resolver::resolve_path(&p)?;
-                let family = muninn_core::worktrees::registered_family(&client, &resolved)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("no registered repository for {}", resolved.display())
-                    })?;
-                let resolved = std::path::PathBuf::from(family.path);
-                anyhow::ensure!(
+                    store::notify_repos_changed(tx.client()).await?;
+                    mutation::seal(&tx, None, &json!({"completed":true})).await?;
+                    tx.commit().await?;
+                    println!("Marked all repos for reindex. The daemon will pick them up shortly.");
+                } else if let Some(p) = path {
+                    let resolved = muninn_core::repo_resolver::resolve_path(&p)?;
+                    let family = muninn_core::worktrees::registered_family(&client, &resolved)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("no registered repository for {}", resolved.display())
+                        })?;
+                    let resolved = std::path::PathBuf::from(family.path);
+                    anyhow::ensure!(
                     store::get_repo_by_path(&client, &resolved.to_string_lossy()).await?.is_some(),
                     "no registered repo found at '{}' — run `muninn status` to see registered repos",
                     resolved.display()
                 );
-                if detach {
-                    client
-                        .execute(
+                    if detach {
+                        let tx = client.transaction().await?;
+                        tx.execute(
                             "UPDATE repos SET indexed_at = NULL WHERE path = $1",
                             &[&resolved.to_string_lossy().as_ref()],
                         )
                         .await?;
-                    store::notify_repos_changed(&client).await?;
-                    println!(
-                        "Marked {} for reindex. The daemon will pick it up shortly.",
-                        resolved.display()
-                    );
-                } else {
-                    run_foreground_index(&mut client, &cfg, &resolved).await?;
-                }
-            } else {
-                eprintln!("Specify a path or --all");
-                std::process::exit(1);
-            }
-        }
-
-        Commands::Pause { path } => {
-            let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
-            let repo = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("no registered repo at {}", repo_path.display()))?;
-            store::set_paused(&client, repo.id, true).await?;
-            store::request_preempt(&client, repo.id).await?;
-            store::notify_repos_changed(&client).await?;
-            println!(
-                "Paused {}. The daemon will stop indexing it; index data is kept.",
-                repo_path.display()
-            );
-        }
-
-        Commands::Resume { path } => {
-            let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
-            let repo = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("no registered repo at {}", repo_path.display()))?;
-            store::set_paused(&client, repo.id, false).await?;
-            store::clear_preempt(&client, repo.id).await?;
-            store::notify_repos_changed(&client).await?;
-            println!("Resumed {}.", repo_path.display());
-        }
-
-        Commands::Remove { path, yes } => {
-            let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
-            let repo =
-                store::get_repo_by_path_for_removal(&client, &repo_path.to_string_lossy()).await?;
-
-            let target = removal::Target {
-                path: &repo_path,
-                registered_name: repo.as_ref().map(|r| r.name.as_str()),
-            };
-            let confirmed = removal::confirm(
-                &target,
-                yes,
-                &mut std::io::stdin().lock(),
-                &mut std::io::stdout().lock(),
-            )?;
-            if !confirmed {
-                return Ok(());
-            }
-
-            // Only an approved removal may wait for indexing or preempt it.
-            // UnregisterSafe: hold the advisory lock across removal so no index
-            // runs concurrently and none can start.
-            let lock_conn = match &repo {
-                Some(r) => {
-                    let conn = match store::try_lock(&cfg.database, r.id).await? {
-                        Some(conn) => conn,
-                        None => {
-                            print!("Index in progress; waiting for the lock…");
-                            std::io::stdout().flush()?;
-                            store::request_preempt(&client, r.id).await?;
-                            let conn = store::lock_blocking(&cfg.database, r.id).await?;
-                            println!(" acquired.");
-                            conn
-                        }
-                    };
-                    store::clear_preempt(&client, r.id).await?;
-                    Some((conn, r.id))
-                }
-                None => None,
-            };
-
-            if let Some(ref r) = repo {
-                store::delete_repo(&mut client, r.id).await?;
-                println!("Removed index data for: {}", repo_path.display());
-            }
-            println!("Removed: {}", repo_path.display());
-            store::notify_repos_changed(&client).await?;
-
-            if let Some((conn, id)) = lock_conn {
-                let _ = store::unlock(&conn, id).await;
-            }
-        }
-
-        Commands::Status { path } => match path {
-            None => {
-                let repos = store::list_repos(&client).await?;
-                println!("Registered repos: {}", repos.len());
-                for r in &repos {
-                    let status = r
-                        .indexed_at
-                        .map(|t| format!("indexed {}", t.format("%Y-%m-%d %H:%M UTC")))
-                        .unwrap_or_else(|| {
-                            if r.ever_indexed {
-                                "reindex pending".to_string()
-                            } else {
-                                "not indexed".to_string()
-                            }
-                        });
-                    let maintenance = muninn_core::maintenance::pending(&client, r.id).await?;
-                    let status = if maintenance {
-                        format!("{status}; selection maintenance pending")
+                        store::notify_repos_changed(tx.client()).await?;
+                        mutation::seal(&tx, Some(family.id), &json!({"completed":true})).await?;
+                        tx.commit().await?;
+                        println!(
+                            "Marked {} for reindex. The daemon will pick it up shortly.",
+                            resolved.display()
+                        );
                     } else {
-                        status
-                    };
-                    let paused = if r.paused { "  [paused]" } else { "" };
-                    println!("  {:24}  {}  [{}]{}", r.name, r.path, status, paused);
+                        run_foreground_index(&mut client, &cfg, &resolved).await?;
+                    }
+                } else {
+                    eprintln!("Specify a path or --all");
+                    std::process::exit(1);
                 }
             }
-            Some(p) => {
-                let repo_path = muninn_core::repo_resolver::resolve_path(&p)?;
-                let r = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
+
+            Commands::Pause { path } => {
+                let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
+                let repo = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
                     .await?
                     .ok_or_else(|| {
                         anyhow::anyhow!("no registered repo at {}", repo_path.display())
                     })?;
-                println!("Repo:         {}", r.name);
-                println!("Path:         {}", r.path);
+                let tx = client.transaction().await?;
+                store::set_paused(&tx, repo.id, true).await?;
+                store::request_preempt(tx.client(), repo.id).await?;
+                store::notify_repos_changed(tx.client()).await?;
+                mutation::seal(&tx, Some(repo.id), &json!({"completed":true})).await?;
+                tx.commit().await?;
                 println!(
-                    "Indexed:      {}",
-                    r.indexed_at
-                        .map(|t| t.to_string())
-                        .unwrap_or_else(|| "no".to_string())
-                );
-                println!("Ever indexed: {}", r.ever_indexed);
-                println!("Embedding:    {} dims", r.embedding_dim);
-                println!("Paused:       {}", r.paused);
-                println!("Reindex owed: {}", r.indexed_at.is_none());
-                println!(
-                    "Maintenance:  {}",
-                    muninn_core::maintenance::status(&client, r.id).await?
+                    "Paused {}. The daemon will stop indexing it; index data is kept.",
+                    repo_path.display()
                 );
             }
-        },
 
-        Commands::Usage { days } => {
-            anyhow::ensure!(days >= 0, "days must be non-negative");
-            let total: i64 = client
-                .query_one(
-                    "SELECT COUNT(*) FROM mcp_usage \
-                     WHERE ts >= now() - ($1::bigint * interval '1 day')",
-                    &[&days],
+            Commands::Resume { path } => {
+                let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
+                let repo = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("no registered repo at {}", repo_path.display())
+                    })?;
+                let tx = client.transaction().await?;
+                store::set_paused(&tx, repo.id, false).await?;
+                store::clear_preempt(tx.client(), repo.id).await?;
+                store::notify_repos_changed(tx.client()).await?;
+                mutation::seal(&tx, Some(repo.id), &json!({"completed":true})).await?;
+                tx.commit().await?;
+                println!("Resumed {}.", repo_path.display());
+            }
+
+            Commands::Remove { path, yes } => {
+                let repo_path = muninn_core::repo_resolver::resolve_path(&path)?;
+                let repo =
+                    store::get_repo_by_path_for_removal(&client, &repo_path.to_string_lossy())
+                        .await?;
+
+                let target = removal::Target {
+                    path: &repo_path,
+                    registered_name: repo.as_ref().map(|r| r.name.as_str()),
+                };
+                let confirmed = removal::confirm(
+                    &target,
+                    yes,
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stdout().lock(),
+                )?;
+                if !confirmed {
+                    return Ok(());
+                }
+
+                let attempt = mutation::Attempt::begin(
+                    &cfg.database,
+                    mutation_id.unwrap_or_else(uuid::Uuid::new_v4),
+                    json!(["remove", path]),
                 )
-                .await?
-                .get(0);
+                .await?;
+                if attempt.completed() {
+                    println!("Removal already completed.");
+                    return Ok(());
+                }
+                attempt
+                    .run(async {
+                        // Only an approved removal may wait for indexing or preempt it.
+                        // UnregisterSafe: hold the advisory lock across removal so no index
+                        // runs concurrently and none can start.
+                        let lock_conn = match &repo {
+                            Some(r) => {
+                                let conn = match store::try_lock(&cfg.database, r.id).await? {
+                                    Some(conn) => conn,
+                                    None => {
+                                        print!("Index in progress; waiting for the lock…");
+                                        std::io::stdout().flush()?;
+                                        store::request_preempt(&client, r.id).await?;
+                                        let conn =
+                                            store::lock_blocking(&cfg.database, r.id).await?;
+                                        println!(" acquired.");
+                                        conn
+                                    }
+                                };
+                                store::clear_preempt(&client, r.id).await?;
+                                Some((conn, r.id))
+                            }
+                            None => None,
+                        };
 
-            println!("MCP usage (last {days} days): {total}");
+                        if let Some(ref r) = repo {
+                            store::delete_repo(&mut client, r.id).await?;
+                            println!("Removed index data for: {}", repo_path.display());
+                        }
+                        println!("Removed: {}", repo_path.display());
+                        store::notify_repos_changed(&client).await?;
 
-            let rows = client
-                .query(
-                    "SELECT tool, COUNT(*) AS count \
+                        if let Some((conn, id)) = lock_conn {
+                            let _ = store::unlock(&conn, id).await;
+                        }
+                        Ok::<_, anyhow::Error>(json!({"completed":true}))
+                    })
+                    .await?;
+            }
+
+            Commands::Status { path } => match path {
+                None => {
+                    let repos = store::list_repos(&client).await?;
+                    println!("Registered repos: {}", repos.len());
+                    for r in &repos {
+                        let status = r
+                            .indexed_at
+                            .map(|t| format!("indexed {}", t.format("%Y-%m-%d %H:%M UTC")))
+                            .unwrap_or_else(|| {
+                                if r.ever_indexed {
+                                    "reindex pending".to_string()
+                                } else {
+                                    "not indexed".to_string()
+                                }
+                            });
+                        let maintenance = muninn_core::maintenance::pending(&client, r.id).await?;
+                        let status = if maintenance {
+                            format!("{status}; selection maintenance pending")
+                        } else {
+                            status
+                        };
+                        let paused = if r.paused { "  [paused]" } else { "" };
+                        println!("  {:24}  {}  [{}]{}", r.name, r.path, status, paused);
+                    }
+                }
+                Some(p) => {
+                    let repo_path = muninn_core::repo_resolver::resolve_path(&p)?;
+                    let r = store::get_repo_by_path(&client, &repo_path.to_string_lossy())
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("no registered repo at {}", repo_path.display())
+                        })?;
+                    println!("Repo:         {}", r.name);
+                    println!("Path:         {}", r.path);
+                    println!(
+                        "Indexed:      {}",
+                        r.indexed_at
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "no".to_string())
+                    );
+                    println!("Ever indexed: {}", r.ever_indexed);
+                    println!("Embedding:    {} dims", r.embedding_dim);
+                    println!("Paused:       {}", r.paused);
+                    println!("Reindex owed: {}", r.indexed_at.is_none());
+                    println!(
+                        "Maintenance:  {}",
+                        muninn_core::maintenance::status(&client, r.id).await?
+                    );
+                }
+            },
+
+            Commands::Usage { days } => {
+                anyhow::ensure!(days >= 0, "days must be non-negative");
+                let total: i64 = client
+                    .query_one(
+                        "SELECT COUNT(*) FROM mcp_usage \
+                     WHERE ts >= now() - ($1::bigint * interval '1 day')",
+                        &[&days],
+                    )
+                    .await?
+                    .get(0);
+
+                println!("MCP usage (last {days} days): {total}");
+
+                let rows = client
+                    .query(
+                        "SELECT tool, COUNT(*) AS count \
                      FROM mcp_usage \
                      WHERE ts >= now() - ($1::bigint * interval '1 day') \
                      GROUP BY tool \
                      ORDER BY count DESC",
-                    &[&days],
-                )
-                .await?;
+                        &[&days],
+                    )
+                    .await?;
 
-            for row in rows {
-                let tool: String = row.try_get("tool")?;
-                let count: i64 = row.try_get("count")?;
-                println!("  {:18} {}", tool, count);
+                for row in rows {
+                    let tool: String = row.try_get("tool")?;
+                    let count: i64 = row.try_get("count")?;
+                    println!("  {:18} {}", tool, count);
+                }
             }
+
+            Commands::Init { .. } => unreachable!("handled before config load"),
         }
 
-        Commands::Init { .. } => unreachable!("handled before config load"),
+        Ok::<_, anyhow::Error>(())
+    };
+    if let Some(attempt) = attempt {
+        if attempt.completed() {
+            println!("Operation already completed.");
+            return Ok(());
+        }
+        attempt
+            .run(async {
+                action.await?;
+                Ok::<_, anyhow::Error>(json!({"completed":true}))
+            })
+            .await?;
+        Ok(())
+    } else {
+        action.await
     }
-
-    Ok(())
 }
 
 /// `muninn init`: bootstrap the global config (TUI or noninteractive assignments)
@@ -770,6 +849,20 @@ async fn handle_init(set: &[String]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+    #[test]
+    fn mutation_id_is_optional_and_typed() {
+        let id = uuid::Uuid::new_v4();
+        let cli =
+            Cli::try_parse_from(["muninn", "pause", "/repo", "--mutation-id", &id.to_string()])
+                .unwrap();
+        assert_eq!(cli.mutation_id, Some(id));
+        assert!(Cli::try_parse_from(["muninn", "pause", "/repo", "--mutation-id", "bad"]).is_err());
+        assert!(Cli::try_parse_from(["muninn", "pause", "/repo"])
+            .unwrap()
+            .mutation_id
+            .is_none());
+    }
+
     #[test]
     fn native_family_forms_parse_without_legacy_arguments() {
         assert!(matches!(

@@ -72,12 +72,16 @@ pub async fn search(ctx: &SearchContext, tool: &str, args: Value) -> Result<Valu
     }
 }
 
-pub(super) async fn start(
-    ctx: &SearchContext,
-    tool: &str,
-    id: &str,
-    mut args: Value,
-) -> Result<Value> {
+pub(super) async fn start(ctx: &SearchContext, tool: &str, id: &str, args: Value) -> Result<Value> {
+    let work = Box::pin(admit(ctx, tool, id, args));
+    if tool.starts_with("search_") {
+        repo_resolver::discovery_phase(work).await
+    } else {
+        work.await
+    }
+}
+
+async fn admit(ctx: &SearchContext, tool: &str, id: &str, mut args: Value) -> Result<Value> {
     let arrival = Arrival::current();
     let submitted = arrival.wall;
     let notes = tool == "search_knowledge";
@@ -572,16 +576,19 @@ async fn execute_ticket(
         return receipt.result.context("missing saved result");
     }
     let intent: Intent = serde_json::from_value(receipt.input.context("missing search intent")?)?;
-    let (owner, root, git_dir) = target(ctx, &intent.args).await?;
-    ensure!(
-        owner == family
-            && intent.git_dir == git_dir
-            && (intent.tool == "search_knowledge"
-                || Some(root.as_os_str())
-                    == intent.args["repo"].as_str().map(std::ffi::OsStr::new)),
-        "saved checkout changed"
-    );
-    let result = execute(ctx, family, &intent.tool, intent.args).await?;
+    let result = repo_resolver::discovery_phase(Box::pin(async {
+        let (owner, root, git_dir) = target(ctx, &intent.args).await?;
+        ensure!(
+            owner == family
+                && intent.git_dir == git_dir
+                && (intent.tool == "search_knowledge"
+                    || Some(root.as_os_str())
+                        == intent.args["repo"].as_str().map(std::ffi::OsStr::new)),
+            "saved checkout changed"
+        );
+        execute(ctx, family, &intent.tool, intent.args).await
+    }))
+    .await?;
     // Serialize the publication with retirement, without pinning the
     // registration for the duration of a slow checkout build.
     tx.query_opt(

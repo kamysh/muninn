@@ -145,9 +145,16 @@ pub async fn verify(target: &Target, client: &mut Client, fixtures: &Path) -> Re
             "revision_conflict"
         );
         assert!(!policy::inspect(client, id).await?.indexing_enabled);
+        let note: Uuid = client.query_one("INSERT INTO knowledge(repo_path,family_id,title,body) VALUES ($1,$2,'one','old') RETURNING id", &[&root.to_string_lossy().as_ref(), &id]).await?.get(0);
+        assert!(
+            !muninn_core::knowledge::retry_note(client, id, 1, 512, counter.as_ref(), &mut None)
+                .await?
+        );
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
         request.expected_revision = 1;
         policy::start::authorize(client, &root, &request, &global).await?;
         policy::start::authorize(client, &root, &request, &global).await?; // idempotent
+        note_recovery(client, target, id, note).await?;
         assert_eq!(runtime::root(client, id, selected).await?, root);
         index(client, id, &root, counter.clone()).await?;
         if !git_family {
@@ -362,4 +369,72 @@ impl EmbeddingBackend for Blocking {
             Ok(texts.iter().map(|_| vec![1.0; 512]).collect())
         })
     }
+}
+
+struct EditingProvider<'a>(&'a Client, Uuid);
+impl EmbeddingBackend for EditingProvider<'_> {
+    fn embed<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            assert_eq!(texts, ["one\nold"]);
+            self.0
+                .execute("UPDATE knowledge SET body='new' WHERE id=$1", &[&self.1])
+                .await?;
+            Ok(vec![vec![1.0; 512]])
+        })
+    }
+}
+
+async fn note_recovery(
+    client: &mut Client,
+    target: &Target,
+    family: Uuid,
+    note: Uuid,
+) -> Result<()> {
+    use muninn_core::knowledge::retry_note;
+    let provider = Counter(AtomicUsize::new(0));
+    store::set_paused(client, family, true).await?;
+    assert!(!retry_note(client, family, 1, 512, &provider, &mut None).await?);
+    store::set_paused(client, family, false).await?;
+    assert!(!retry_note(client, family, 2, 512, &provider, &mut None).await?);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    let other = target.connect().await?;
+    let mut cursor = None;
+    assert!(
+        retry_note(
+            client,
+            family,
+            1,
+            512,
+            &EditingProvider(&other, note),
+            &mut cursor
+        )
+        .await?
+    );
+    assert_eq!(cursor, Some(note));
+    assert!(!retry_note(client, family, 1, 512, &provider, &mut cursor).await?);
+    assert!(client
+        .query_one(
+            "SELECT embedding IS NULL AND body='new' FROM knowledge WHERE id=$1",
+            &[&note]
+        )
+        .await?
+        .get::<_, bool>(0));
+    assert!(store::has_pending_embeddings(client, family).await?);
+    assert!(retry_note(client, family, 1, 512, &provider, &mut None).await?);
+    assert!(!retry_note(client, family, 1, 512, &provider, &mut None).await?);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client
+            .query_one(
+                "SELECT vector_dims(embedding) FROM knowledge WHERE id=$1",
+                &[&note]
+            )
+            .await?
+            .get::<_, i32>(0),
+        512
+    );
+    client
+        .execute("DELETE FROM knowledge WHERE id=$1", &[&note])
+        .await?;
+    Ok(())
 }

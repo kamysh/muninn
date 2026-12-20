@@ -126,7 +126,7 @@ model or silently change the application during a documentation edit:
 | Area | Model | Current runtime |
 | --- | --- | --- |
 | Graph ownership | `Storage.SchemaAssignment` maps a family to a `SchemaPair`; `sameFamilySameSchemaPair` covers both roles | New structural snapshots live in the family application schema. Compatibility reads can still reach older checkout AGE graphs |
-| Curated knowledge receipts | `KnowledgeState` and `NoteRequests` model notes and durable request receipts | The MCP adapter enforces scope and commits receipts for changes with a supplied operation ID. Legacy calls omit the ID |
+| Curated knowledge receipts | `KnowledgeState` and `NoteRequests` model notes and durable request receipts | Registered note changes use scoped receipts with supplied or generated IDs. See [retry rules](OPERATION-CATALOG.md). |
 | Removal | `Cli` distinguishes abstract directory/family intents | MCP unregister preserves policy and notes while clearing code. MCP forget also removes family-owned notes. Legacy `remove PATH` uses the registered locator and retains its historical behavior |
 
 Other abstract fields/constructors should be traced to their concrete runtime
@@ -266,13 +266,9 @@ See [crash injection](CRASH-INJECTION.md).
 
 ## Final coverage audit
 
-[AUDIT.md](AUDIT.md) records the complete verification pass (aggregate plus
-all mechanical checkers and their tests) and the honest gap list: the seven
-record categories realized by #202, the exclusion cleanup adapter with
-registered crash boundaries from #203, the administration MCP adapters from
-#204, the missing CLI interrupt handler, and runtime correspondence as an
-explicit boundary for every operation family. The audit never claims that
-type checking proves Rust correct.
+[AUDIT.md](AUDIT.md) identifies the checked routes, exercised failures and
+remaining obligations for the eight product requirements. The aggregate
+checks the formal model. Rust correspondence needs independent evidence.
 
 ## Record and effect correspondence
 

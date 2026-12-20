@@ -1,4 +1,5 @@
 mod cache;
+mod fusion;
 use super::{schema, CheckoutCoverage, Target};
 use crate::{search::MAX_LIMIT, types::*};
 use anyhow::{ensure, Result};
@@ -392,22 +393,17 @@ pub async fn hybrid_search_report(
 ) -> Result<(Vec<SearchResult>, CheckoutCoverage)> {
     validate(limit)?;
     super::ensure_checkout_schema(client, target.family).await?;
-    let s = schema(target.family);
-    let v = Vector::from(vector.to_vec());
-    let candidates = (limit * 10).min(MAX_LIMIT);
-    let sql=format!("WITH {},{}, {}, ranks AS (
-        SELECT id,1.0/(59+row_number() OVER(ORDER BY score,id)) AS contribution FROM sem WHERE score<1
-        UNION ALL SELECT id,1.0/(59+row_number() OVER(ORDER BY score DESC,id)) FROM txt),
-        ranked AS (SELECT id,sum(contribution)::real AS score FROM ranks GROUP BY id ORDER BY score DESC,id LIMIT $5)
-        SELECT c.*,r.score FROM ranked r JOIN {s}.chunks c ON c.id=r.id ORDER BY r.score DESC,c.id",
-        common(&s,"$6"),branches(&s,true,"$2","$4","sem"),branches(&s,false,"$3","$4","txt"));
-    query_snapshot(
-        client,
-        target,
-        &sql,
-        &[&target.checkout, &v, &query, &candidates, &limit],
-    )
-    .await
+    loop {
+        let tx = crate::maintenance::read(client, target.family).await?;
+        let expected = visibility_epoch(&tx, target).await?;
+        let view = super::checkout_coverage(&tx, target).await?;
+        let hidden: Vec<_> = hidden_paths(&tx, target).await?.into_values().collect();
+        let found = fusion::page(&tx, target, vector, query, limit as usize, &hidden).await?;
+        tx.commit().await?;
+        if visibility_epoch(client, target).await? == expected {
+            return Ok((found, view));
+        }
+    }
 }
 
 async fn query_snapshot(

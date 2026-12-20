@@ -1,0 +1,38 @@
+"""Reject wrong effects even when the catalog and function names still match."""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import check_operation_routes as check
+
+
+class RouteTests(unittest.TestCase):
+    def test_reviewed_routes(self):
+        check.verify()
+
+    def test_mutations(self):
+        cases = [
+            ('fusion', 'core/src/worktrees/search/fusion.rs', 'i64::MAX', '100'),
+            ('fusion', 'core/src/worktrees/search/fusion.rs', 'tier == 2', 'tier == 1'),
+            ('fusion', 'core/src/worktrees/search/fusion.rs', '*count <= 3', '*count <= 4'),
+            ('fusion', 'core/src/worktrees/search/fusion.rs', 'h.den + rank', '1 + rank'),
+            ('inventory', 'core/src/worktrees/search/cache.rs', 'v.key == key', 'v.key.checkout == key.checkout'),
+            ('checkoutSearch','core/src/worktrees/search.rs','fusion::page(', 'query_snapshot('),
+            ('policyStore', 'core/src/family_policy/store.rs', 'mutation::seal(', 'mutation::skip('),
+            ('mutation', 'core/src/mutation.rs', 'return Ok(saved)', 'return Ok(other)'),
+            ('worktrees', 'core/src/worktrees/mod.rs', 'cache.publish(', 'cache.skip('),
+            ('mcpAdmin', 'mcp/src/admin.rs', 'set_paused(&tx, family_id, true)', 'set_paused(&tx, family_id, false)'),
+            ('mcpRequests', 'mcp/src/requests.rs', 'release(&tx, id).await?', 'ignore(&tx, id).await?'),
+            ('mcpRequests', 'mcp/src/requests.rs', 'run_search(&context, family, &ticket)', 'discard(&context, family, &ticket)'),
+            ('indexerMain', 'indexer/src/main.rs', 'knowledge::retry_note(', 'knowledge::skip_note('),
+            ('cliMain', 'cli/src/main.rs', 'store::mark_unindexed(', 'store::mark_indexed('),
+            ('tuiBackend', 'cli/src/tui/backend.rs', 'policy::apply_path(', 'policy::check_path('),
+        ]
+        for key, file, before, after in cases:
+            with self.subTest(key=key, before=before):
+                source = (ROOT / 'crates' / file).read_text()
+                self.assertIn(before, source)
+                with self.assertRaises(ValueError):
+                    check.verify({key: source.replace(before, after)})

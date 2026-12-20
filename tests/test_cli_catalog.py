@@ -22,7 +22,7 @@ class CatalogCheck(unittest.TestCase):
             'crates/cli/src/tui/global.rs', 'crates/cli/src/tui/model.rs', 'crates/cli/src/tui/backend.rs')}
         cls.catalog = (ROOT / 'spec/Muninn/Catalog.agda').read_text()
         cls.inputs = (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text()
-        cls.inventory = (ROOT / 'spec/Muninn/CatalogSources.agda').read_text()
+        cls.inventory = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
 
     def validate(self, manifest=None, sources=None):
         return check.validate(manifest if manifest is not None else self.manifest,
@@ -81,6 +81,15 @@ class CatalogCheck(unittest.TestCase):
         changed = sources[name].replace('#[arg(long, global = true)]', '#[arg(long, global = false)]', 1)
         self.assertNotEqual(changed, sources[name])
         sources[name] = changed
+        with self.assertRaises(ValueError):
+            self.validate(sources=sources)
+
+    def test_global_settings_scope_stays_global_independently_of_mutation_id(self):
+        sources = dict(self.sources)
+        name = 'crates/cli/src/main.rs'
+        original = '#[arg(long, global = true)]\n    global: bool'
+        self.assertIn(original, sources[name])
+        sources[name] = sources[name].replace(original, original.replace('true', 'false'))
         with self.assertRaises(ValueError):
             self.validate(sources=sources)
 

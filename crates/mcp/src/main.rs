@@ -233,6 +233,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo":          {"type": "string", "description": "Registered repository or worktree path. Unregistered keys use literal scope."},
                                     "title":         {"type": "string", "description": "Short title."},
                                     "body":          {"type": "string", "description": "Full content of the note or lesson."},
@@ -267,6 +268,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "id": {"type": "string", "description": "UUID of the knowledge item to delete."},
                                     "repo": {"type": "string", "description": "Repository or worktree path. Required for notes with a family or checkout scope."},
                                     "operation_id": {"type": "string", "format": "uuid", "description": "Caller-generated UUID for a resumable deletion in a registered family."}
@@ -317,6 +319,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}, "draft": {"type": "object"}
                                 },
                                 "required": ["repo", "draft"]
@@ -341,6 +344,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}, "draft": {"type": "object"}
                                 },
                                 "required": ["repo", "draft"]
@@ -353,6 +357,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}, "draft": {"type": "object"}
                                 },
                                 "required": ["repo", "draft"]
@@ -365,6 +370,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}
                                 },
                                 "required": ["repo"]
@@ -377,6 +383,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}
                                 },
                                 "required": ["repo"]
@@ -389,6 +396,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}
                                 },
                                 "required": ["repo"]
@@ -401,6 +409,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}, "operation_id": {"type": "string"}
                                 },
                                 "required": ["repo", "operation_id"]
@@ -409,7 +418,7 @@ fn catalog() -> &'static serde_json::Value {
                         {
                             "name": "inspect_status",
                             "annotations": Effect::Observe.annotations(),
-                            "description": "The family's registration, indexing and usage snapshot.",
+                            "description": "Family policy and indexing state, plus recorded usage for the exact supplied path.",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
@@ -425,6 +434,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}
                                 },
                                 "required": ["repo"]
@@ -437,6 +447,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."}
                                 },
                                 "required": ["repo"]
@@ -449,6 +460,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the target checkout or indexed directory."},
                                     "draft": {"type": "object", "properties": {
                                         "api_version": {"type": "integer", "enum": [1]},
@@ -468,6 +480,7 @@ fn catalog() -> &'static serde_json::Value {
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
+                                    "mutation_id": {"type":"string","format":"uuid","description":"Optional caller UUID. Reuse with the same arguments to recover a lost reply."},
                                     "repo": {"type": "string", "description": "Absolute path of the registered directory, now a primary Git checkout."},
                                     "draft": {"type": "object", "properties": {
                                         "api_version": {"type": "integer", "enum": [1]},
@@ -737,67 +750,127 @@ async fn dispatch_tool(
     name: &str,
     args: serde_json::Value,
 ) -> anyhow::Result<serde_json::Value> {
-    match name {
-        "search_hybrid" => requests::search(ctx, "search_hybrid", args).await,
-        "search_fulltext" => requests::search(ctx, "search_fulltext", args).await,
-        "search_semantic" => requests::search(ctx, "search_semantic", args).await,
-        "search_structural" => requests::search(ctx, "search_structural", args).await,
-        "record_knowledge" => {
-            let params: tools::RecordKnowledgeParams = serde_json::from_value(args)?;
-            let resp = tools::record_knowledge(ctx, params).await?;
-            Ok(serde_json::to_value(resp)?)
+    let mut args = args;
+    let note = matches!(name, "record_knowledge" | "delete_knowledge");
+    let mutation = matches!(
+        name,
+        "apply_policy"
+            | "register_family"
+            | "start_family"
+            | "reindex_family"
+            | "pause_family"
+            | "resume_family"
+            | "cancel_work"
+            | "unregister_family"
+            | "forget_repository"
+            | "recreate_index"
+            | "convert_directory"
+    );
+    let mut attempt = None;
+    if mutation || note {
+        let supplied = args
+            .as_object_mut()
+            .and_then(|a| a.remove("mutation_id"))
+            .map(serde_json::from_value::<uuid::Uuid>)
+            .transpose()?;
+        if note && args.get("operation_id").is_some_and(|v| !v.is_null()) {
+            if let Some(id) = supplied {
+                anyhow::ensure!(
+                    serde_json::from_value::<uuid::Uuid>(args["operation_id"].clone())? == id,
+                    "conflicting note IDs"
+                );
+            }
+        } else {
+            let id = supplied.unwrap_or_else(uuid::Uuid::new_v4);
+            if note
+                && args["repo"].as_str().is_some()
+                && muninn_core::knowledge::NoteLocation::resolve(&ctx.client, repo_arg(&args)?)
+                    .await?
+                    .family_id
+                    .is_some()
+            {
+                args["operation_id"] = serde_json::json!(id);
+            } else {
+                let intent = serde_json::json!([name, args]);
+                attempt = Some(
+                    muninn_core::mutation::Attempt::begin(&ctx.config.database, id, intent).await?,
+                );
+            }
         }
-        "search_knowledge" => requests::search(ctx, "search_knowledge", args).await,
-        "delete_knowledge" => {
-            let params: tools::DeleteKnowledgeParams = serde_json::from_value(args)?;
-            let resp = tools::delete_knowledge(ctx, params).await?;
-            Ok(resp)
+    }
+    let action = Box::pin(async {
+        match name {
+            "search_hybrid" => requests::search(ctx, "search_hybrid", args).await,
+            "search_fulltext" => requests::search(ctx, "search_fulltext", args).await,
+            "search_semantic" => requests::search(ctx, "search_semantic", args).await,
+            "search_structural" => requests::search(ctx, "search_structural", args).await,
+            "record_knowledge" => {
+                let params: tools::RecordKnowledgeParams = serde_json::from_value(args)?;
+                let resp = tools::record_knowledge(ctx, params).await?;
+                Ok(serde_json::to_value(resp)?)
+            }
+            "search_knowledge" => requests::search(ctx, "search_knowledge", args).await,
+            "delete_knowledge" => {
+                let params: tools::DeleteKnowledgeParams = serde_json::from_value(args)?;
+                let resp = tools::delete_knowledge(ctx, params).await?;
+                Ok(resp)
+            }
+            "list_knowledge" => {
+                let repo = args["repo"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing 'repo'"))?
+                    .to_string();
+                let resp = tools::list_knowledge(ctx, &repo).await?;
+                Ok(resp)
+            }
+            "inspect_policy" => Ok(admin::inspect_policy(ctx, repo_arg(&args)?).await?),
+            "check_policy" => {
+                Ok(admin::check_policy(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "apply_policy" => {
+                Ok(admin::apply_policy(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "preflight_family" => Ok(admin::preflight_family(ctx, repo_arg(&args)?).await?),
+            "register_family" => {
+                Ok(admin::register_family(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "start_family" => {
+                Ok(admin::start_family(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "reindex_family" => Ok(admin::reindex_family(ctx, repo_arg(&args)?).await?),
+            "pause_family" => Ok(admin::pause_family(ctx, repo_arg(&args)?).await?),
+            "resume_family" => Ok(admin::resume_family(ctx, repo_arg(&args)?).await?),
+            "cancel_work" => Ok(admin::cancel_work(
+                ctx,
+                repo_arg(&args)?,
+                args["operation_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing 'operation_id'"))?,
+            )
+            .await?),
+            "inspect_status" => Ok(admin::inspect_status(ctx, repo_arg(&args)?).await?),
+            "unregister_family" => Ok(admin::unregister_family(ctx, repo_arg(&args)?).await?),
+            "forget_repository" => Ok(admin::forget_repository(ctx, repo_arg(&args)?).await?),
+            "recreate_index" => {
+                Ok(admin::recreate_index(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "convert_directory" => {
+                Ok(admin::convert_directory(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
+            }
+            "continue_request" => Ok(admin::continue_request(
+                ctx,
+                args["operation_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing 'operation_id'"))?,
+                args["message"].as_str().map(str::to_string),
+            )
+            .await?),
+            other => Err(anyhow::anyhow!("unknown tool: {}", other)),
         }
-        "list_knowledge" => {
-            let repo = args["repo"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("missing 'repo'"))?
-                .to_string();
-            let resp = tools::list_knowledge(ctx, &repo).await?;
-            Ok(resp)
-        }
-        "inspect_policy" => Ok(admin::inspect_policy(ctx, repo_arg(&args)?).await?),
-        "check_policy" => Ok(admin::check_policy(ctx, repo_arg(&args)?, draft_arg(&args)?).await?),
-        "apply_policy" => Ok(admin::apply_policy(ctx, repo_arg(&args)?, draft_arg(&args)?).await?),
-        "preflight_family" => Ok(admin::preflight_family(ctx, repo_arg(&args)?).await?),
-        "register_family" => {
-            Ok(admin::register_family(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
-        }
-        "start_family" => Ok(admin::start_family(ctx, repo_arg(&args)?, draft_arg(&args)?).await?),
-        "reindex_family" => Ok(admin::reindex_family(ctx, repo_arg(&args)?).await?),
-        "pause_family" => Ok(admin::pause_family(ctx, repo_arg(&args)?).await?),
-        "resume_family" => Ok(admin::resume_family(ctx, repo_arg(&args)?).await?),
-        "cancel_work" => Ok(admin::cancel_work(
-            ctx,
-            repo_arg(&args)?,
-            args["operation_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("missing 'operation_id'"))?,
-        )
-        .await?),
-        "inspect_status" => Ok(admin::inspect_status(ctx, repo_arg(&args)?).await?),
-        "unregister_family" => Ok(admin::unregister_family(ctx, repo_arg(&args)?).await?),
-        "forget_repository" => Ok(admin::forget_repository(ctx, repo_arg(&args)?).await?),
-        "recreate_index" => {
-            Ok(admin::recreate_index(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
-        }
-        "convert_directory" => {
-            Ok(admin::convert_directory(ctx, repo_arg(&args)?, draft_arg(&args)?).await?)
-        }
-        "continue_request" => Ok(admin::continue_request(
-            ctx,
-            args["operation_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("missing 'operation_id'"))?,
-            args["message"].as_str().map(str::to_string),
-        )
-        .await?),
-        other => Err(anyhow::anyhow!("unknown tool: {}", other)),
+    });
+    match attempt {
+        Some(attempt) => attempt.run(action).await,
+        None => action.await,
     }
 }
 

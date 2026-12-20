@@ -1,3 +1,14 @@
+# IndexWorkControl
+
+An explicit pause suspends progress while retaining authorization. Cancel
+removes the job. Ctrl-C releases only the foreground executor. For example,
+when three files are committed and a fourth is being read, the watcher can
+continue with the three committed files. A pause would silently stop automatic
+updates and a cancellation would lose the accepted obligation. Interruption
+therefore leaves this durable state unchanged, even if a separate pause won
+the race. An interrupted process cannot grant indexing permission.
+
+```agda
 {-# OPTIONS --safe #-}
 -- Indexing controls change accepted work while preserving committed results.
 module Muninn.IndexWorkControl where
@@ -39,9 +50,9 @@ module Model (Progress Results Temporary : Set) where
   pause (state authorized (just (work phase progress)) results temporary) =
     state authorized (just (work paused progress)) results temporary
 
-  -- Foreground Ctrl-C pauses this request; it does not discard progress.
+  -- Executor ownership is separate from durable job state.
   interrupt : State → State
-  interrupt = pause
+  interrupt before = before
 
   resume : State → State
   resume (state authorized nothing results temporary) = state authorized nothing results temporary
@@ -93,8 +104,8 @@ module Model (Progress Results Temporary : Set) where
   cancellationKeepsCommitted : ∀ before → State.committed (cancel before) ≡ State.committed before
   cancellationKeepsCommitted (state authorized current results temporary) = refl
 
-  interruptionPauses : ∀ before → interrupt before ≡ pause before
-  interruptionPauses before = refl
+  handoffPreservesState : ∀ before → interrupt before ≡ before
+  handoffPreservesState before = refl
 
   unauthorizedCannotAdvance : ∀ nextProgress nextResults current results temporary →
     advance nextProgress nextResults (state false current results temporary) ≡ state false current results temporary
@@ -123,3 +134,5 @@ module Model (Progress Results Temporary : Set) where
 
   disconnectKeepsAcceptedWork : ∀ before → State.current (disconnect before) ≡ State.current before
   disconnectKeepsAcceptedWork before = refl
+
+```

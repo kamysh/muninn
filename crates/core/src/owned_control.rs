@@ -76,7 +76,7 @@ pub async fn accept_work(
 
 /// Cancel: remove accepted work for one operation; committed results stay.
 pub async fn cancel_accepted_work(
-    client: &Client,
+    client: &impl GenericClient,
     schema: &str,
     operation_id: &str,
 ) -> Result<u64> {

@@ -384,6 +384,7 @@ async fn scan_and_dispatch(
                     let database = cfg.database.clone();
                     let id = repo.id;
                     let path = repo.path.clone();
+                    let revision = policy.as_ref().map(|p| p.revision);
                     let task = tokio::spawn(async move {
                         let mut writer = match db::connect_with_app_name(
                             &database,
@@ -397,7 +398,35 @@ async fn scan_and_dispatch(
                                 return;
                             }
                         };
-                        loop {
+                        let mut cursor = None;
+                        let mut notes = revision;
+                        let mut code = true;
+                        while code || notes.is_some() {
+                            if let Some(revision) = notes {
+                                let previous = cursor;
+                                match muninn_core::knowledge::retry_note(
+                                    &mut writer,
+                                    id,
+                                    revision,
+                                    repo_dim,
+                                    embedder.as_ref(),
+                                    &mut cursor,
+                                )
+                                .await
+                                {
+                                    Ok(false) => notes = None,
+                                    Ok(true) => (),
+                                    Err(error) => {
+                                        if cursor == previous {
+                                            notes = None;
+                                        }
+                                        tracing::warn!(%path, %error, "note vector remains pending");
+                                    }
+                                }
+                            }
+                            if !code {
+                                continue;
+                            }
                             let batch = muninn_core::pipeline::backfill_once(
                                 &mut writer,
                                 id,
@@ -407,17 +436,17 @@ async fn scan_and_dispatch(
                             match tokio::time::timeout(std::time::Duration::from_secs(60), batch)
                                 .await
                             {
-                                Ok(Ok(0)) => break,
+                                Ok(Ok(0)) => code = false,
                                 Ok(Ok(count)) => {
                                     tracing::info!(%path, count, "resolved pending vector rows")
                                 }
                                 Ok(Err(error)) => {
                                     tracing::warn!(%path, %error, "vector backfill failed");
-                                    break;
+                                    code = false;
                                 }
                                 Err(_) => {
                                     tracing::warn!(%path, "vector batch timed out and remains pending");
-                                    break;
+                                    code = false;
                                 }
                             }
                         }
