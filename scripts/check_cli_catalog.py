@@ -179,8 +179,8 @@ def check_controls(source, routes):
     if len(structs) != 1:
         raise ValueError('expected one CLI parser declaration')
     parser = ts[structs[0]:rust.end(ts, structs[0]+2)+1]
-    if not contains(parser, rust.tokens('#[arg(long, global = true)] mutation_id: Option<uuid::Uuid>,')):
-        raise ValueError('mutation ID must be optional, typed and accepted after the command')
+    if parser != rust.tokens('struct Cli { #[command(subcommand)] command: Commands, }'):
+        raise ValueError('the root CLI accepts only a command, with no caller-supplied mutation ID')
     command_attrs = [i for i in range(structs[0]) if ts[i:i+4] == ['#', '[', 'command', '(']
                      and rust.end(ts, i+1) == structs[0]-1]
     if len(command_attrs) != 1 or 'version' not in ts[command_attrs[0]:structs[0]]:

@@ -25,11 +25,19 @@ class RouteTests(unittest.TestCase):
             ('worktrees', 'core/src/worktrees/mod.rs', 'cache.publish(', 'cache.skip('),
             ('mcpAdmin', 'mcp/src/admin.rs', 'set_paused(&tx, family_id, true)', 'set_paused(&tx, family_id, false)'),
             ('mcpRequests', 'mcp/src/requests.rs', 'release(&tx, id).await?', 'ignore(&tx, id).await?'),
-            ('mcpRequests', 'mcp/src/requests.rs', 'run_search(&context, family, &ticket)', 'discard(&context, family, &ticket)'),
+            ('mcpRequests', 'mcp/src/requests.rs', 'execute_ticket(&context, family, &ticket, lease.client())', 'discard(&context, family, &ticket)'),
             ('indexerMain', 'indexer/src/main.rs', 'knowledge::retry_note(', 'knowledge::skip_note('),
             ('cliMain', 'cli/src/main.rs', 'store::mark_unindexed(', 'store::mark_indexed('),
             ('tuiBackend', 'cli/src/tui/backend.rs', 'policy::apply_path(', 'policy::check_path('),
         ]
+        cases.extend([
+            ('mcpTools', 'mcp/src/tools.rs', 'worktrees::hybrid_search_report(',
+             'pool.acquire().await?; worktrees::hybrid_search_report('),
+            ('indexerMain', 'indexer/src/main.rs', 'store::list_repos(client)',
+             'db::connect(&cfg.database).await?; store::list_repos(client)'),
+            ('mcpRequests', 'mcp/src/requests.rs', 'execute_locked(ctx, family, id, worker)',
+             'db::connect_with_app_name(config, name).await?; execute_locked(ctx, family, id, worker)'),
+        ])
         for key, file, before, after in cases:
             with self.subTest(key=key, before=before):
                 source = (ROOT / 'crates' / file).read_text()

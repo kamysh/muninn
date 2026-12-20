@@ -76,9 +76,10 @@ TRANSITIONS = {
     ('mcpRequests', 'start'): ['admit(ctx,tool,'],
     ('mcpRequests', 'admit'): ['claim_mcp_request(', 'accept_receipt(', 'tx.commit()', 'execute_ticket('],
     ('mcpRequests', 'complete_note'): ['tools::write_note(', 'knowledge::delete_scoped(', 'finish_receipt(', 'tx.commit()'],
-    ('mcpRequests', 'execute_ticket'): ['execute(', 'mcp_request_owner(', 'finish_receipt(', 'release(', 'tx.commit()'],
+    ('mcpRequests', 'execute_ticket'): ['"SELECT pg_try_advisory_lock(hashtextextended($1, 3971))"', 'execute_locked(', '"SELECT pg_advisory_unlock(hashtextextended($1,3971))"'],
+    ('mcpRequests', 'execute_locked'): ['execute(', 'mcp_request_owner(', 'finish_receipt(', 'release(', 'tx.commit()'],
     ('mcpRequests', 'recover'): ['recover_loop('],
-    ('mcpRequests', 'recover_loop'): ['run_search('],
+    ('mcpRequests', 'recover_loop'): ['pool.acquire(', 'scan.recycle(', 'pool.acquire(', 'execute_ticket(', 'lease.recycle('],
     ('mcpRequests', 'run_search'): ['execute_ticket('],
     ('mcpAdmin', 'cancel_work'): ['finish_receipt(', 'requests::release(', 'mutation::seal(', 'tx.commit()', 'cancel_accepted_work(', 'mutation::seal(', 'tx.commit()'],
     ('mcpProtocol', 'admit'): ['"initialize"', '"tools/list"'],
@@ -117,11 +118,38 @@ def require(bodies, fragments, label):
     raise ValueError(f'{label} lost ordered calls {fragments}')
 
 
+def check_watcher_connections(sources):
+    # A direct connection in any of these jobs can exceed the daemon cap.
+    # A nested checkout can deadlock when the only lease is already held.
+    # Limit this check to the routes that actually run in muninn-index.
+    for src, functions in {
+        'indexerMain': ('main', 'scan_and_dispatch'),
+        'watcher': ('watch_repo', 'watch_family'),
+        'mcpRequests': ('recover', 'recover_loop', 'execute_ticket', 'execute_locked',
+                        'execute', 'target', 'note_registration'),
+        'mcpTools': ('resolve_worktree', 'family_embedder', 'search_hybrid_on',
+                     'search_semantic_on', 'search_structural_on', 'search_fulltext_on',
+                     'search_knowledge_on'),
+    }.items():
+        for fn in functions:
+            routes = body(sources[src], fn)
+            if not routes:
+                raise ValueError(f'missing watcher route {src}.{fn}')
+            for route in routes:
+                if any(t in route for t in ('connect', 'connect_with_app_name', 'connect_listener',
+                                             'connect_for_preparation', 'connect_for_lock', 'try_lock',
+                                             'lock_blocking')):
+                    raise ValueError(f'unpooled connection in {src}.{fn}')
+                if src in ('mcpTools', 'mcpRequests') and fn != 'recover_loop' and 'acquire' in route:
+                    raise ValueError(f'nested connection in {src}.{fn}')
+
+
 def verify(overrides=None):
     catalog = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
     paths = dict(re.findall(r'^path (\w+) = "([^"]+)"', catalog, re.M))
     paths.update(SUPPORT)
     sources = {k: definition_tokens((overrides or {}).get(k, (ROOT/v).read_text())) for k, v in paths.items()}
+    check_watcher_connections(sources)
     entries = re.findall(r'^(?:cliSite|tuiSite|mcpSite|mcpAdminSite|mcpContinuationSite) ?(\w*) = site (\w+) "([^"]+)"', catalog, re.M)
     entries = [(k or 'conversationContinuation', src, fn) for k, src, fn in entries]
     if len(entries) != len(EFFECT) or {k for k, _, _ in entries} != set(EFFECT):
@@ -132,7 +160,7 @@ def verify(overrides=None):
         require(body(sources[src], fn), effects, src + '.' + fn)
     for mode in ('hybrid', 'semantic', 'fulltext', 'knowledge', 'structural'):
         name = 'search_' + mode
-        require(body(sources['mcpRequests'], 'execute'), [f'"{name}"', f'tools::{name}('], name)
+        require(body(sources['mcpRequests'], 'execute'), [f'"{name}"', f'tools::{name}_on('], name)
     print(f'{len(entries)} adapter effects and {len(TRANSITIONS)} transition checks passed.')
 
 

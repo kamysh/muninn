@@ -1039,7 +1039,10 @@ async fn verify_search_recovery(ctx: &SearchContext, checkout: &Path) -> Result<
 }
 
 async fn recover_in_watcher(ctx: &SearchContext, ids: &[String]) -> Result<()> {
-    let recovery = tokio::spawn(muninn_mcp::requests::recover(ctx.config.clone()));
+    let mut database = ctx.config.database.clone();
+    database.max_connections = Some(1);
+    let pool = db::watcher_pool::Pool::new(&database)?;
+    let recovery = tokio::spawn(muninn_mcp::requests::recover(ctx.config.clone(), pool));
     let drained = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let row = ctx

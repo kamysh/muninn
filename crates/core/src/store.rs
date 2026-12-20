@@ -564,15 +564,20 @@ fn advisory_key(repo_id: Uuid) -> i64 {
     i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
+/// The worker owns this session exclusively until unlock or disconnect.
+pub async fn try_lock_writer(client: &Client, repo_id: Uuid) -> Result<bool> {
+    Ok(client
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&advisory_key(repo_id)])
+        .await?
+        .get(0))
+}
+
 /// Try to acquire the repo's advisory lock without blocking. On success returns
 /// an `Arc<Client>` whose underlying connection holds the lock. On contention
 /// returns `None`.
 pub async fn try_lock(cfg: &DatabaseConfig, repo_id: Uuid) -> Result<Option<Arc<Client>>> {
     let lock_client = connect_for_lock(cfg).await?;
-    let got: bool = lock_client
-        .query_one("SELECT pg_try_advisory_lock($1)", &[&advisory_key(repo_id)])
-        .await?
-        .get(0);
+    let got = try_lock_writer(&lock_client, repo_id).await?;
     if got {
         Ok(Some(lock_client))
     } else {
@@ -592,7 +597,7 @@ pub async fn lock_blocking(cfg: &DatabaseConfig, repo_id: Uuid) -> Result<Arc<Cl
 
 /// Release the advisory lock. Call on the normal completion path; a crash /
 /// Ctrl-C releases it automatically when the session ends.
-pub async fn unlock(conn: &Arc<Client>, repo_id: Uuid) -> Result<()> {
+pub async fn unlock(conn: &Client, repo_id: Uuid) -> Result<()> {
     conn.execute("SELECT pg_advisory_unlock($1)", &[&advisory_key(repo_id)])
         .await?;
     Ok(())

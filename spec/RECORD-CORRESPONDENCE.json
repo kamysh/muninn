@@ -5,8 +5,8 @@
       "status": "mapped",
       "realization": "repos",
       "sites": [
-        "crates/cli/src/main.rs:561",
-        "crates/cli/src/main.rs:585",
+        "crates/cli/src/main.rs:558",
+        "crates/cli/src/main.rs:582",
         "crates/core/src/family_policy/registration.rs:252",
         "crates/core/src/family_policy/start.rs:97",
         "crates/core/src/family_policy/store.rs:321",
@@ -23,10 +23,10 @@
         "crates/core/src/store.rs:200",
         "crates/core/src/store.rs:300",
         "crates/core/src/store.rs:358",
-        "crates/core/src/store.rs:605",
-        "crates/core/src/store.rs:620",
-        "crates/core/src/store.rs:631",
-        "crates/core/src/store.rs:642"
+        "crates/core/src/store.rs:610",
+        "crates/core/src/store.rs:625",
+        "crates/core/src/store.rs:636",
+        "crates/core/src/store.rs:647"
       ]
     },
     "creationIntent": {
@@ -267,8 +267,8 @@
         "crates/core/src/store.rs:224",
         "crates/core/src/store.rs:226",
         "crates/core/src/store.rs:291",
-        "crates/mcp/src/requests.rs:201",
-        "crates/mcp/src/requests.rs:620"
+        "crates/mcp/src/requests.rs:211",
+        "crates/mcp/src/requests.rs:664"
       ]
     },
     "usage": {
@@ -351,12 +351,12 @@
   "sites": [
     {
       "file": "crates/cli/src/main.rs",
-      "line": 561,
+      "line": 558,
       "table": "repos"
     },
     {
       "file": "crates/cli/src/main.rs",
-      "line": 585,
+      "line": 582,
       "table": "repos"
     },
     {
@@ -835,22 +835,22 @@
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 605,
+      "line": 610,
       "table": "repos"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 620,
+      "line": 625,
       "table": "repos"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 631,
+      "line": 636,
       "table": "repos"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 642,
+      "line": 647,
       "table": "repos"
     },
     {
@@ -992,12 +992,12 @@
     },
     {
       "file": "crates/mcp/src/requests.rs",
-      "line": 201,
+      "line": 211,
       "table": "mcp_request_owners"
     },
     {
       "file": "crates/mcp/src/requests.rs",
-      "line": 620,
+      "line": 664,
       "table": "mcp_request_owners"
     }
   ]

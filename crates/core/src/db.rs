@@ -1,3 +1,4 @@
+pub mod watcher_pool;
 use anyhow::Result;
 use include_dir::{include_dir, Dir};
 use postgres_native_tls::MakeTlsConnector;
@@ -223,6 +224,10 @@ pub async fn run_migrations(client: &mut Client) -> anyhow::Result<()> {
 /// a later failure leaves earlier blocks committed for retry. AGE graph schemas
 /// are managed separately through AGE's API.
 pub async fn run_repo_migrations(client: &mut Client, schema: &str) -> anyhow::Result<()> {
+    // One full template at a time per process, including migrations reached
+    // indirectly from checkout preparation. Kryzhen owns the complete chain.
+    static FAMILY_UPGRADE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _exclusive = FAMILY_UPGRADE.lock().await;
     let result = async {
         let migrations = embedded_repo_migrations()?;
         kryzhen::migrate(client, &migrations, Some(schema), false).await?;

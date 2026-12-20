@@ -91,14 +91,16 @@ MCP provides code search, repository knowledge and family administration.
 the exact path supplied. A different spelling of the same path can have a
 different count.
 
-For a database change that you may need to retry, generate a UUID before
-sending it. Pass it as `mutation_id` in MCP or `--mutation-id` on the CLI.
-If the reply is lost, repeat the same call with the same ID and arguments.
-For example, retrying a successful pause after another user has resumed the
-family returns the original result and leaves the family running. A new
-pause needs a new ID. Omitting the ID generates one per attempt. The TUI
-keeps the ID when retrying an unchanged draft. Global settings files do
-not participate in database replay. See the [operation catalog](spec/OPERATION-CATALOG.md).
+Muninn assigns database request IDs automatically. The editor keeps the ID
+when you retry an unchanged draft. A separate CLI invocation starts a new
+request. If the command loses its reply, inspect the current state before
+trying again.
+
+MCP clients can supply a UUID in `mutation_id` and reuse it with the same
+arguments after a lost reply. For example, replaying a completed pause after
+someone has resumed the family returns the original result and leaves the
+family running. Global settings files are outside database replay. See the
+[operation catalog](spec/OPERATION-CATALOG.md).
 
 Search results are evidence to inspect, not compiler-verified answers. Full-text
 search is tokenized; structural edges are name-based candidates. During a

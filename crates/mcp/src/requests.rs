@@ -14,20 +14,23 @@ struct Intent {
     git_dir: Option<PathBuf>,
 }
 
-async fn target(ctx: &SearchContext, args: &Value) -> Result<(Uuid, PathBuf, Option<PathBuf>)> {
+async fn target(
+    client: &tokio_postgres::Client,
+    args: &Value,
+) -> Result<(Uuid, PathBuf, Option<PathBuf>)> {
     let locator = args["repo"]
         .as_str()
         .or_else(|| args["cwd"].as_str())
         .context("provide repo or cwd for a recoverable search")?;
     let path = Path::new(locator);
     if let Some(git) = repo_resolver::discover_git_checkout(path).await? {
-        let family = worktrees::registered_family(&ctx.client, &git.root)
+        let family = worktrees::registered_family(client, &git.root)
             .await?
             .context("repository family is not registered")?;
         return Ok((family.id, git.root, Some(git.git_dir)));
     }
     let repo = tools::resolve_repo(
-        &ctx.client,
+        client,
         &SearchParams {
             query: String::new(),
             repo: Some(locator.to_owned()),
@@ -43,7 +46,7 @@ async fn target(ctx: &SearchContext, args: &Value) -> Result<(Uuid, PathBuf, Opt
 // Older registrations can be found only through the shared Git directory.
 // Use that identity for admission without broadening the note lookup keys.
 async fn note_registration(
-    ctx: &SearchContext,
+    client: &tokio_postgres::Client,
     repo: &str,
     location: &knowledge::NoteLocation,
 ) -> Result<Option<Uuid>> {
@@ -51,7 +54,7 @@ async fn note_registration(
     if location.family_id.is_some() || !path.is_absolute() || !path.try_exists()? {
         return Ok(location.family_id);
     }
-    Ok(worktrees::registered_family(&ctx.client, path)
+    Ok(worktrees::registered_family(client, path)
         .await?
         .map(|r| r.id))
 }
@@ -101,7 +104,7 @@ async fn admit(ctx: &SearchContext, tool: &str, id: &str, mut args: Value) -> Re
         let params: tools::SearchKnowledgeParams = serde_json::from_value(args.clone())?;
         tools::normalize_limit(params.limit)?;
         let location = knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?;
-        let registered = note_registration(ctx, &params.repo, &location).await?;
+        let registered = note_registration(&ctx.client, &params.repo, &location).await?;
         if registered.is_none() {
             ensure!(
                 owned_control::mcp_request_owner(&*ctx.client, &id)
@@ -111,14 +114,21 @@ async fn admit(ctx: &SearchContext, tool: &str, id: &str, mut args: Value) -> Re
                 "operation ID already used"
             );
             return Ok(serde_json::to_value(
-                tools::search_knowledge(ctx, params, location).await?,
+                tools::search_knowledge_on(
+                    ctx,
+                    &mut db::connect_with_app_name(&ctx.config.database, "muninn-mcp-note-search")
+                        .await?,
+                    params,
+                    location,
+                )
+                .await?,
             )?);
         }
         registered
     } else {
         None
     };
-    let (family, root, git_dir) = target(ctx, &args).await?;
+    let (family, root, git_dir) = target(&ctx.client, &args).await?;
     ensure!(!notes || note_family == Some(family), "note family changed");
     let unpublished = if is_search && !notes && git_dir.is_some() {
         match worktrees::resolve(&ctx.client, &root).await {
@@ -336,7 +346,7 @@ async fn complete(ctx: &SearchContext, family: Uuid, id: &str) -> Result<Value> 
         // already owns the lock run_search returns progress immediately.
         return run_search(ctx, family, id).await;
     }
-    let (current_family, current_root, git_dir) = target(ctx, &intent.args).await?;
+    let (current_family, current_root, git_dir) = target(&ctx.client, &intent.args).await?;
     ensure!(
         family == current_family
             && git_dir == intent.git_dir
@@ -411,24 +421,36 @@ async fn complete_note(
     Ok(result)
 }
 
-async fn execute(ctx: &SearchContext, family: Uuid, tool: &str, args: Value) -> Result<Value> {
+async fn execute<C>(
+    ctx: &SearchContext<C>,
+    client: &mut tokio_postgres::Client,
+    family: Uuid,
+    tool: &str,
+    args: Value,
+) -> Result<Value> {
     let result = match tool {
         "search_knowledge" => {
             let params: tools::SearchKnowledgeParams = serde_json::from_value(args)?;
-            let location = knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?;
+            let location = knowledge::NoteLocation::resolve(client, &params.repo).await?;
             ensure!(
-                note_registration(ctx, &params.repo, &location).await? == Some(family),
+                note_registration(client, &params.repo, &location).await? == Some(family),
                 "expired note search"
             );
             return Ok(serde_json::to_value(
-                tools::search_knowledge(ctx, params, location).await?,
+                tools::search_knowledge_on(ctx, client, params, location).await?,
             )?);
         }
-        "search_hybrid" => tools::search_hybrid(ctx, serde_json::from_value(args)?).await?,
-        "search_fulltext" => tools::search_fulltext(ctx, serde_json::from_value(args)?).await?,
-        "search_semantic" => tools::search_semantic(ctx, serde_json::from_value(args)?).await?,
+        "search_hybrid" => {
+            tools::search_hybrid_on(ctx, client, serde_json::from_value(args)?).await?
+        }
+        "search_fulltext" => {
+            tools::search_fulltext_on(ctx, client, serde_json::from_value(args)?).await?
+        }
+        "search_semantic" => {
+            tools::search_semantic_on(ctx, client, serde_json::from_value(args)?).await?
+        }
         "search_structural" => {
-            return tools::search_structural(ctx, serde_json::from_value(args)?).await
+            return tools::search_structural_on(ctx, client, serde_json::from_value(args)?).await
         }
         _ => bail!("unknown search: {tool}"),
     };
@@ -539,7 +561,7 @@ fn pending(id: &str) -> Value {
     json!({"status":"pending","operation_id":id,"finished":false})
 }
 
-// A transaction-scoped lock guards each attempt. Losing its connection
+// A session-scoped lock guards each attempt. Losing its connection
 // releases ownership without losing the committed ticket.
 async fn run_search(ctx: &SearchContext, family: Uuid, id: &str) -> Result<Value> {
     let mut worker =
@@ -547,16 +569,15 @@ async fn run_search(ctx: &SearchContext, family: Uuid, id: &str) -> Result<Value
     execute_ticket(ctx, family, id, &mut worker).await
 }
 
-async fn execute_ticket(
-    ctx: &SearchContext,
+async fn execute_ticket<C>(
+    ctx: &SearchContext<C>,
     family: Uuid,
     id: &str,
     worker: &mut tokio_postgres::Client,
 ) -> Result<Value> {
-    let tx = worker.transaction().await?;
-    if !tx
+    if !worker
         .query_one(
-            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 3971))",
+            "SELECT pg_try_advisory_lock(hashtextextended($1, 3971))",
             &[&id],
         )
         .await?
@@ -564,12 +585,34 @@ async fn execute_ticket(
     {
         return Ok(pending(id));
     }
+    // On any failure the caller drops the dedicated client or discards
+    // the lease. On success release exactly the lock taken above.
+    let reply = execute_locked(ctx, family, id, worker).await?;
+    ensure!(
+        worker
+            .query_one(
+                "SELECT pg_advisory_unlock(hashtextextended($1,3971))",
+                &[&id]
+            )
+            .await?
+            .get::<_, bool>(0),
+        "lost ticket lock"
+    );
+    Ok(reply)
+}
+
+async fn execute_locked<C>(
+    ctx: &SearchContext<C>,
+    family: Uuid,
+    id: &str,
+    worker: &mut tokio_postgres::Client,
+) -> Result<Value> {
     let schema = store::repo_schema(family);
     ensure!(
-        owned_control::mcp_request_owner(&tx, id).await? == Some(Some(family)),
+        owned_control::mcp_request_owner(&*worker, id).await? == Some(Some(family)),
         "expired search ID"
     );
-    let receipt = owned_control::read_receipt(&tx, &schema, id)
+    let receipt = owned_control::read_receipt(&*worker, &schema, id)
         .await?
         .context("expired search ID")?;
     if receipt.state == "finished" {
@@ -577,7 +620,7 @@ async fn execute_ticket(
     }
     let intent: Intent = serde_json::from_value(receipt.input.context("missing search intent")?)?;
     let result = repo_resolver::discovery_phase(Box::pin(async {
-        let (owner, root, git_dir) = target(ctx, &intent.args).await?;
+        let (owner, root, git_dir) = target(worker, &intent.args).await?;
         ensure!(
             owner == family
                 && intent.git_dir == git_dir
@@ -586,9 +629,10 @@ async fn execute_ticket(
                         == intent.args["repo"].as_str().map(std::ffi::OsStr::new)),
             "saved checkout changed"
         );
-        execute(ctx, family, &intent.tool, intent.args).await
+        execute(ctx, worker, family, &intent.tool, intent.args).await
     }))
     .await?;
+    let tx = worker.transaction().await?;
     // Serialize the publication with retirement, without pinning the
     // registration for the duration of a slow checkout build.
     tx.query_opt(
@@ -623,12 +667,10 @@ pub async fn release(client: &impl tokio_postgres::GenericClient, id: &str) -> R
     Ok(())
 }
 
-async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
-    let client =
-        Arc::new(db::connect_with_app_name(&cfg.database, "muninn-search-recovery").await?);
+async fn recover_loop(cfg: &GlobalConfig, pool: &db::watcher_pool::Pool) -> Result<()> {
     let context = || {
         Arc::new(SearchContext {
-            client: client.clone(),
+            client: (),
             config: cfg.clone(),
             family_embedders: Default::default(),
             embedder: Arc::from(make_backend(&cfg.embeddings)),
@@ -644,13 +686,16 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
             let id: String = done?;
             active.remove(&id);
         }
-        let tickets = client
+        let mut scan = pool.acquire().await?;
+        let tickets = scan
+            .client()
             .query(
                 "SELECT operation_id,family_id FROM mcp_request_owners
              WHERE search_slot IS NOT NULL AND family_id IS NOT NULL ORDER BY search_slot",
                 &[],
             )
             .await?;
+        scan.recycle();
         if tickets.is_empty() && active.is_empty() {
             // A recovery-only encoder must not remain resident for the
             // lifetime of the watcher after the last ticket has finished.
@@ -665,8 +710,15 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
             }
             let context = ctx.get_or_insert_with(context).clone();
             let ticket = id.clone();
+            let pool = pool.clone();
             let handle = tasks.spawn(async move {
-                if let Err(error) = run_search(&context, family, &ticket).await {
+                let attempt = async {
+                    let mut lease = pool.acquire().await?;
+                    execute_ticket(&context, family, &ticket, lease.client()).await?;
+                    lease.recycle();
+                    Ok::<(), anyhow::Error>(())
+                };
+                if let Err(error) = attempt.await {
                     tracing::debug!(%error,"saved search remains pending");
                 }
                 ticket
@@ -677,9 +729,9 @@ async fn recover_loop(cfg: &GlobalConfig) -> Result<()> {
     }
 }
 
-pub async fn recover(cfg: GlobalConfig) {
+pub async fn recover(cfg: GlobalConfig, pool: db::watcher_pool::Pool) {
     loop {
-        if let Err(error) = recover_loop(&cfg).await {
+        if let Err(error) = recover_loop(&cfg, &pool).await {
             tracing::warn!(%error,"reconnecting search recovery");
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

@@ -6,6 +6,7 @@ use muninn_core::{
 use std::io::Write as _;
 use std::path::Path;
 use tokio_postgres::Client;
+mod config_report;
 mod readonly;
 mod removal;
 mod tui;
@@ -14,9 +15,6 @@ mod writes;
 #[derive(Parser)]
 #[command(name = "muninn", about = "muninn repository index manager", version)]
 struct Cli {
-    /// Reuse this UUID with the same database mutation after a lost reply
-    #[arg(long, global = true)]
-    mutation_id: Option<uuid::Uuid>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -114,6 +112,8 @@ struct ScopeArgs {
 
 #[derive(Subcommand)]
 enum ConfigOp {
+    /// Validate and explain global settings or a registered checkout's effective policy
+    Check { path: Option<std::path::PathBuf> },
     /// Print a key's value (or the whole config if no key given)
     Get { key: Option<String> },
     /// Set one or more key=value (non-interactive)
@@ -379,7 +379,7 @@ async fn handle_global_config(op: &ConfigOp) -> anyhow::Result<()> {
             content
         }
         ConfigOp::Unset { key, .. } => config::toml_unset(&base, key)?,
-        ConfigOp::Get { .. } => unreachable!(),
+        ConfigOp::Check { .. } | ConfigOp::Get { .. } => unreachable!(),
     };
     GlobalConfig::from_toml_str(&new)?.validate()?;
     persist_global(&path, existed, &base, &new)?;
@@ -407,20 +407,13 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let mutation_id = cli.mutation_id;
-    if mutation_id.is_some()
-        && (matches!(cli.command, Commands::Init { .. })
-            || matches!(&cli.command,Commands::Config{scope,..} if scope.global))
-    {
-        anyhow::bail!("--mutation-id applies only to database mutations");
-    }
     // Family TUI/JSON routes MUST return before legacy migration/indexing startup.
     match &cli.command {
         Commands::Start { path, json, input } => {
             if !*json {
                 eprintln!("Starting indexing for {}…", path.display());
             }
-            let result = writes::start(path, input.is_some(), mutation_id, |event| {
+            let result = writes::start(path, input.is_some(), |event| {
                 if !*json {
                     match event {
                         writes::StartProgress::Phase(message) => eprintln!("{message}"),
@@ -444,7 +437,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Add {
             path, json: false, ..
         } => {
-            return tui::run(path, true, mutation_id).await;
+            return tui::run(path, true).await;
         }
         Commands::Config {
             path: Some(path),
@@ -452,7 +445,7 @@ async fn main() -> anyhow::Result<()> {
             op: None,
             ..
         } => {
-            return tui::run(path, false, mutation_id).await;
+            return tui::run(path, false).await;
         }
         Commands::Config {
             path: Some(_),
@@ -468,7 +461,7 @@ async fn main() -> anyhow::Result<()> {
             input,
             ..
         } => {
-            readonly::finish(writes::add(path, input.is_some(), mutation_id).await);
+            readonly::finish(writes::add(path, input.is_some()).await);
         }
         Commands::Config {
             path: Some(path),
@@ -485,7 +478,7 @@ async fn main() -> anyhow::Result<()> {
                 )));
             }
             if apply.is_some() {
-                readonly::finish(writes::apply(path, mutation_id).await);
+                readonly::finish(writes::apply(path).await);
             }
             let mode = if check.is_some() {
                 readonly::Mode::Check
@@ -496,6 +489,17 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Preflight { path, .. } => {
             readonly::finish(readonly::run(path, readonly::Mode::Preflight).await)
+        }
+        Commands::Config {
+            scope,
+            op: Some(ConfigOp::Check { path }),
+            ..
+        } => {
+            anyhow::ensure!(
+                !scope.global || path.is_none(),
+                "choose either --global or a checkout path"
+            );
+            return config_report::run(path.as_deref()).await;
         }
         Commands::Config { scope, .. } => {
             anyhow::ensure!(
@@ -533,14 +537,7 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let attempt = if let Some(input) = intent {
-        Some(
-            mutation::Attempt::begin(
-                &cfg.database,
-                mutation_id.unwrap_or_else(uuid::Uuid::new_v4),
-                input,
-            )
-            .await?,
-        )
+        Some(mutation::Attempt::begin(&cfg.database, uuid::Uuid::new_v4(), input).await?)
     } else {
         None
     };
@@ -659,7 +656,7 @@ async fn main() -> anyhow::Result<()> {
 
                 let attempt = mutation::Attempt::begin(
                     &cfg.database,
-                    mutation_id.unwrap_or_else(uuid::Uuid::new_v4),
+                    uuid::Uuid::new_v4(),
                     json!(["remove", path]),
                 )
                 .await?;
@@ -850,17 +847,39 @@ async fn handle_init(set: &[String]) -> anyhow::Result<()> {
 mod command_tests {
     use super::*;
     #[test]
-    fn mutation_id_is_optional_and_typed() {
-        let id = uuid::Uuid::new_v4();
-        let cli =
-            Cli::try_parse_from(["muninn", "pause", "/repo", "--mutation-id", &id.to_string()])
-                .unwrap();
-        assert_eq!(cli.mutation_id, Some(id));
-        assert!(Cli::try_parse_from(["muninn", "pause", "/repo", "--mutation-id", "bad"]).is_err());
-        assert!(Cli::try_parse_from(["muninn", "pause", "/repo"])
-            .unwrap()
-            .mutation_id
-            .is_none());
+    fn rejects_external_mutation_ids() {
+        use clap::CommandFactory;
+        let id = uuid::Uuid::new_v4().to_string();
+        for args in [
+            vec!["muninn", "--mutation-id", &id, "pause", "/repo"],
+            vec!["muninn", "config", "--mutation-id", &id],
+            vec![
+                "muninn",
+                "config",
+                "/repo",
+                "--json",
+                "--apply",
+                "-",
+                "--mutation-id",
+                &id,
+            ],
+            vec!["muninn", "pause", "/repo", "--mutation-id", &id],
+        ] {
+            assert_eq!(
+                Cli::try_parse_from(args).err().unwrap().kind(),
+                clap::error::ErrorKind::UnknownArgument
+            );
+        }
+        fn check_help(mut command: clap::Command) {
+            assert!(!command
+                .render_long_help()
+                .to_string()
+                .contains("--mutation-id"));
+            for sub in command.get_subcommands() {
+                check_help(sub.clone());
+            }
+        }
+        check_help(Cli::command());
     }
 
     #[test]

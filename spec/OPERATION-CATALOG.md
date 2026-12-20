@@ -8,8 +8,9 @@ unsaved editor changes are not modeled as Muninn state.
 
 Each entry maps to an outcome area. The [audit](AUDIT.md) describes which
 connections are checked and where a refinement proof is still required.
-Database mutation adapters accept a UUID through `--mutation-id` or
-`mutation_id` and generate one when omitted. For note writes the legacy
+The CLI generates a fresh UUID for each database change. The editor reuses
+it for retries of the same unresolved request. MCP accepts an optional
+`mutation_id` and generates one when omitted. For note writes the legacy
 `operation_id` remains valid. For `cancel_work` it identifies the work being
 cancelled, independently of the cancellation's own UUID. Keep the interface,
 locator and arguments unchanged on retry. Global configuration file writes

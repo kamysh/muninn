@@ -37,7 +37,7 @@ class CatalogCheck(unittest.TestCase):
 
     def test_wrong_resumed_handler(self):
         source = (ROOT / 'crates/mcp/src/requests.rs').read_text()
-        changed = source.replace('tools::search_hybrid(', 'tools::search_fulltext(', 1)
+        changed = source.replace('tools::search_hybrid_on(', 'tools::search_fulltext_on(', 1)
         self.assertNotEqual(changed, source)
         resumed = dict(check.dispatched(check.tokens(changed), 'execute', 'tool'))
         before = [name + ':' + handler for name, handler in self.dispatch]

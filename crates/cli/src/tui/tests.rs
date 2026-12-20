@@ -1063,7 +1063,6 @@ async fn persistence() -> anyhow::Result<()> {
         "disposable credential mount required"
     );
     let mut backend = Database {
-        mutation_id: None,
         retry: None,
         client,
         config,

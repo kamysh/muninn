@@ -98,6 +98,9 @@ async fn start_reports_live_wait_and_file_progress_without_changing_json() -> Re
             std::fs::write(root.join(name), "pub fn progress_fixture() -> u32 { 42 }\n")?;
         }
         let path = root.to_str().context("non UTF-8 test path")?;
+        let unregistered = cli().args(["config", "check", path]).output().await?;
+        ensure!(!unregistered.status.success() && unregistered.stdout.is_empty());
+        ensure!(String::from_utf8(unregistered.stderr)?.contains("not_registered"));
         let added = json_command(
             &["add", path, "--json", "--input", "-"],
             Some(json!({
@@ -116,6 +119,19 @@ async fn start_reports_live_wait_and_file_progress_without_changing_json() -> Re
             .as_str()
             .context("missing family id")?
             .parse()?;
+        let before = json_command(&["config", path, "--json"], None).await?;
+        let checked = cli().args(["config", "check", path]).output().await?;
+        ensure!(
+            checked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let report = String::from_utf8(checked.stdout)?;
+        ensure!(report.contains("start-progress-fixture") && report.contains("[saved defaults]"));
+        ensure!(report.contains("embeddings.batch_size = 16  [family policy]"));
+        ensure!(report.contains("index.vendor = [\"**\"]  [family policy]"));
+        ensure!(report.contains("embeddings.api_key = unused"));
+        ensure!(before == json_command(&["config", path, "--json"], None).await?);
         let lock = store::try_lock(&cfg.database, family)
             .await?
             .context("unexpected fixture lock contention")?;

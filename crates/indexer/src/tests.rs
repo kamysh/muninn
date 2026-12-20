@@ -48,6 +48,7 @@ async fn policy_dispatch() -> anyhow::Result<()> {
             && !row.get::<_, bool>(2)
             && row.get::<_, String>(3) == target["run_id"].as_str().unwrap()
     );
+    pooled_events(&cfg, &fixture).await?;
     let root = fixture.join("daemon-directory");
     std::fs::create_dir(&root)?;
     let mut initial = policy::Policy::shipped("daemon fixture".into());
@@ -66,17 +67,20 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     )
     .await?;
     let id: Uuid = receipt["family_id"].as_str().unwrap().parse()?;
+    let pool = Pool::new(&cfg.database)?;
+    let mut prepared = std::collections::HashSet::new();
     let mut watched = HashMap::new();
     let mut vector_workers = HashMap::new();
     let reindexing = Arc::new(Mutex::new(std::collections::HashSet::new()));
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     assert!(!watched.contains_key(&id));
     assert!(!reindexing.lock().await.contains(&id));
     policy::start::authorize(
@@ -93,12 +97,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     // Simulate an interrupted foreground start. The daemon must resume it.
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if client
@@ -119,12 +124,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     .await??;
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     assert!(watched.contains_key(&id));
     tokio::time::sleep(Duration::from_millis(150)).await;
     let before = client
@@ -174,12 +180,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
         .is_some());
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     let signature = &watched.get(&id).unwrap().1;
     assert_eq!(signature.2, 35);
     assert_eq!(signature.4, Some(2));
@@ -212,12 +219,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     std::fs::remove_dir(&removed)?;
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     assert!(client
         .query_one(
             "SELECT missing_since IS NOT NULL AND retired_at IS NULL FROM public.repos WHERE id=$1",
@@ -228,12 +236,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     std::fs::create_dir(&removed)?;
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     assert!(client
         .query_one(
             "SELECT missing_since IS NULL AND retired_at IS NULL FROM public.repos WHERE id=$1",
@@ -244,12 +253,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     std::fs::remove_dir(&removed)?;
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     client
         .execute(
             "UPDATE public.repos SET missing_since=now()-interval '61 seconds' WHERE id=$1",
@@ -258,12 +268,13 @@ async fn policy_dispatch() -> anyhow::Result<()> {
         .await?;
     scan_and_dispatch(
         &cfg,
-        &mut client,
+        &pool,
+        &mut prepared,
         &mut watched,
         &reindexing,
         &mut vector_workers,
     )
-    .await;
+    .await?;
     assert!(client
         .query_one(
             "SELECT retired_at IS NOT NULL FROM public.repos WHERE id=$1",
@@ -305,5 +316,90 @@ async fn policy_dispatch() -> anyhow::Result<()> {
     store::delete_repo(&mut client, second_id).await?;
     store::delete_repo(&mut client, first_id).await?;
     println!("daemon: no automatic first start; interrupted explicit start resumed; directory file event reconciled; policy notification and watcher restart verified");
+    Ok(())
+}
+
+async fn pooled_events(cfg: &GlobalConfig, fixture: &Path) -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for limit in [1, 10] {
+        let mut database = cfg.database.clone();
+        database.max_connections = Some(limit);
+        let pool = Pool::new(&database)?;
+        for count in [1, 10, 100, 1000] {
+            let root = tempfile::tempdir_in(fixture)?;
+            let mut watchers = Vec::new();
+            let mut tasks = tokio::task::JoinSet::new();
+            let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let high = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for n in 0..count {
+                let dir = root.path().join(n.to_string());
+                std::fs::create_dir(&dir)?;
+                let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+                let mut sub = events::Subscription::new(
+                    &dir,
+                    notify::RecursiveMode::NonRecursive,
+                    tx,
+                    Arc::new(AtomicBool::new(false)),
+                );
+                sub.watch(&dir)?;
+                watchers.push(sub);
+                let pool = pool.clone();
+                let busy = busy.clone();
+                let high = high.clone();
+                tasks.spawn(async move {
+                    anyhow::ensure!(rx.recv().await == Some(dir.join("change")));
+                    let mut lease = pool.acquire().await?;
+                    high.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    let pid: i32 = lease
+                        .client()
+                        .query_one("SELECT pg_backend_pid(), pg_sleep(0.001)", &[])
+                        .await?
+                        .get(0);
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    lease.recycle();
+                    Ok::<_, anyhow::Error>(pid)
+                });
+            }
+            for n in 0..count {
+                std::fs::write(root.path().join(n.to_string()).join("change"), "edit")?;
+            }
+            let mut pids = std::collections::HashSet::new();
+            while let Some(done) =
+                tokio::time::timeout(Duration::from_secs(15), tasks.join_next()).await?
+            {
+                pids.insert(done??);
+            }
+            assert!(pids.len() <= limit as usize);
+            assert!(high.load(Ordering::SeqCst) <= limit as usize);
+            let mut leases = Vec::new();
+            for _ in 0..limit {
+                leases.push(tokio::time::timeout(Duration::from_secs(3), pool.acquire()).await??);
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), pool.acquire())
+                    .await
+                    .is_err()
+            );
+            for lease in leases {
+                lease.recycle();
+            }
+            println!("subscriptions={count} limit={limit} peak={} PostgreSQL backends={} idle family leases=0",high.load(Ordering::SeqCst),pids.len());
+        }
+        let mut holder = pool.acquire().await?;
+        holder
+            .client()
+            .batch_execute("SELECT pg_advisory_lock(934761)")
+            .await?;
+        drop(holder);
+        let mut replacement =
+            tokio::time::timeout(Duration::from_secs(5), pool.acquire()).await??;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            replacement
+                .client()
+                .batch_execute("SELECT pg_advisory_lock(934761)"),
+        )
+        .await??;
+    }
     Ok(())
 }

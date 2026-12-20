@@ -88,12 +88,12 @@ cliSite statusPath = site cliMain "main"
 cliSite usageDays = site cliMain "main"
 
 mcpSite : McpTool → Site
-mcpSite searchHybrid = site mcpTools "search_hybrid"
-mcpSite searchFulltext = site mcpTools "search_fulltext"
-mcpSite searchSemantic = site mcpTools "search_semantic"
-mcpSite searchStructural = site mcpTools "search_structural"
+mcpSite searchHybrid = site mcpTools "search_hybrid_on"
+mcpSite searchFulltext = site mcpTools "search_fulltext_on"
+mcpSite searchSemantic = site mcpTools "search_semantic_on"
+mcpSite searchStructural = site mcpTools "search_structural_on"
 mcpSite recordKnowledge = site mcpTools "record_knowledge"
-mcpSite searchKnowledge = site mcpTools "search_knowledge"
+mcpSite searchKnowledge = site mcpTools "search_knowledge_on"
 mcpSite deleteKnowledge = site mcpTools "delete_knowledge"
 mcpSite listKnowledge = site mcpTools "list_knowledge"
 
@@ -218,4 +218,100 @@ open import Relation.Binary.PropositionalEquality using (_≡_; refl)
 located : ∀ request → Σ Site (λ s → coverage request ≡ sourceRecorded s)
 located request with coverage request
 ... | sourceRecorded s = s , refl
+```
+
+## Explaining the configuration in use
+
+`muninn config check` answers what this machine will use. It reads one
+configuration file and works offline. With a checkout path it also reads
+the registered family in one read-only transaction. Creation defaults would
+be a misleading answer for an unregistered path, so that lookup fails.
+Use preflight to preview registration. The existing JSON candidate check
+is separate and still takes its proposed policy from standard input.
+
+A value alone cannot explain a decision. An explicit connection limit of
+10 and an omitted limit both allow ten watcher connections across all
+families, but only the omitted one follows a future change to the default.
+Each row therefore carries its source and an explanation of the units,
+scope and conditions under which the value is ignored. For file selection,
+show the ordered lists separately. A saved family keeps its captured base
+rules even if the global patterns change tomorrow. A later family negation
+can undo an earlier match. A merged, sorted list would lose that information.
+
+Database, TLS, credential, cache and MCP settings belong to the machine.
+The family owns its name, provider, model, batch size, debounce, size limits
+and rules. A local provider fixes the model. Only a matching hosted provider
+can use the global API key. Report the selected password source in precedence
+order (configuration, nonempty environment, matching password file), never
+the password, key, or connection string. Validation failures carry a safe
+diagnostic without input text. Validation checks configuration and policy
+constraints, not successful authentication to a provider.
+
+```agda
+module ConfigurationReport where
+  open import Data.Maybe using (Maybe; nothing; just)
+  open import Data.List using (_++_)
+
+  data Origin : Set where
+    builtIn configured environment passwordFile captured family : Origin
+
+  data Scope : Set where
+    machine registeredCheckout : Scope
+
+  reads : Scope → List CliLeaf
+  reads machine = globalGet ∷ []
+  reads registeredCheckout = globalGet ∷ policyInspect ∷ []
+
+  resolve : ∀ {A : Set} → A → Maybe A → Data.Product._×_ Origin A
+  resolve base nothing = builtIn , base
+  resolve base (just x) = configured , x
+
+  explicit-even-when-equal : ∀ {A : Set} (x : A) →
+    resolve x (just x) ≡ (configured , x)
+  explicit-even-when-equal x = refl
+
+  reportRules : Scope → List String → List String → List String → List String
+  reportRules machine current saved edits = current
+  reportRules registeredCheckout current saved edits = saved ++ edits
+
+  stable-snapshot : ∀ old new saved edits →
+    reportRules registeredCheckout old saved edits ≡
+    reportRules registeredCheckout new saved edits
+  stable-snapshot old new saved edits = refl
+
+  passwordOrigin : ∀ {A : Set} → Maybe A → Maybe A → Maybe A → Maybe Origin
+  passwordOrigin (just _) env file = just configured
+  passwordOrigin nothing (just _) file = just environment
+  passwordOrigin nothing nothing (just _) = just passwordFile
+  passwordOrigin nothing nothing nothing = nothing
+
+  data Display : Set where
+    visible : String → Display
+    protected : Maybe Origin → Display
+
+  record Entry : Set where
+    constructor row
+    field key meaning : String
+          value : Display
+
+  credential : String → String → Maybe String → Maybe String → Maybe String → Entry
+  credential k why literal env file =
+    row k why (protected (passwordOrigin literal env file))
+
+  literal-is-private : ∀ k why x y env file env′ file′ →
+    credential k why (just x) env file ≡ credential k why (just y) env′ file′
+  literal-is-private k why x y env file env′ file′ = refl
+
+  data Result : Set where
+    invalid : Result
+    valid : List Entry → Result
+
+  readReport : ∀ {State : Set} → State → Maybe (List Entry) → Data.Product._×_ Result State
+  readReport s nothing = invalid , s
+  readReport s (just rows) = valid rows , s
+
+  unchanged : ∀ {State : Set} (s : State) result →
+    Data.Product.proj₂ (readReport s result) ≡ s
+  unchanged s nothing = refl
+  unchanged s (just rows) = refl
 ```

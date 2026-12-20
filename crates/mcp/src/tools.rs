@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-pub struct SearchContext {
-    pub client: Arc<Client>,
+pub struct SearchContext<C = Arc<Client>> {
+    pub client: C,
     pub embedder: Arc<dyn EmbeddingBackend>,
     pub embedding_dim: usize,
     pub config: muninn_core::config::GlobalConfig,
@@ -58,49 +58,43 @@ impl From<muninn_core::types::SearchResult> for SearchResultItem {
 }
 
 pub async fn search_hybrid(ctx: &SearchContext, params: SearchParams) -> Result<SearchResponse> {
+    let mut client = db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
+    search_hybrid_on(ctx, &mut client, params).await
+}
+
+pub(super) async fn search_hybrid_on<C>(
+    ctx: &SearchContext<C>,
+    client: &mut Client,
+    params: SearchParams,
+) -> Result<SearchResponse> {
     let limit = normalize_limit(params.limit)?;
-    let mut search_client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
-    if let Some(target) = resolve_worktree(ctx, &params).await? {
-        let embedder = family_embedder(ctx, target.family).await?;
+    if let Some(target) = resolve_worktree(ctx, client, &params).await? {
+        let embedder = family_embedder(ctx, client, target.family).await?;
         let embedding = embedder.embed(std::slice::from_ref(&params.query)).await?;
         let vector = embedding.into_iter().next().unwrap_or_default();
-        let family = muninn_core::family_store::get_family(&*ctx.client, target.family)
+        let family = muninn_core::family_store::get_family(client, target.family)
             .await?
             .ok_or_else(|| anyhow::anyhow!("family removed"))?;
         anyhow::ensure!(
             vector.len() == family.embedding_dim as usize,
             "query embedding dimension mismatch"
         );
-        let (results, view) = worktrees::hybrid_search_report(
-            &mut search_client,
-            &target,
-            &vector,
-            &params.query,
-            limit,
-        )
-        .await?;
+        let (results, view) =
+            worktrees::hybrid_search_report(client, &target, &vector, &params.query, limit).await?;
         return Ok(SearchResponse {
             results: results.into_iter().map(Into::into).collect(),
             coverage: None,
             view: Some(view),
         });
     }
-    let repo = resolve_repo(&ctx.client, &params).await?;
+    let repo = resolve_repo(client, &params).await?;
 
-    let embedder = family_embedder(ctx, repo.id).await?;
+    let embedder = family_embedder(ctx, client, repo.id).await?;
     let embedding = embedder.embed(std::slice::from_ref(&params.query)).await?;
     let query_vec = embedding.into_iter().next().unwrap_or_default();
     validate_query_dim(&query_vec, &repo)?;
 
-    let merged = search::hybrid_search(
-        &mut search_client,
-        &query_vec,
-        &params.query,
-        repo.id,
-        limit,
-    )
-    .await?;
+    let merged = search::hybrid_search(client, &query_vec, &params.query, repo.id, limit).await?;
 
     Ok(SearchResponse {
         results: merged.into_iter().map(Into::into).collect(),
@@ -110,22 +104,27 @@ pub async fn search_hybrid(ctx: &SearchContext, params: SearchParams) -> Result<
 }
 
 pub async fn search_fulltext(ctx: &SearchContext, params: SearchParams) -> Result<SearchResponse> {
+    let mut client = db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
+    search_fulltext_on(ctx, &mut client, params).await
+}
+
+pub(super) async fn search_fulltext_on<C>(
+    ctx: &SearchContext<C>,
+    client: &mut Client,
+    params: SearchParams,
+) -> Result<SearchResponse> {
     let limit = normalize_limit(params.limit)?;
-    let mut search_client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
-    if let Some(target) = resolve_worktree(ctx, &params).await? {
+    if let Some(target) = resolve_worktree(ctx, client, &params).await? {
         let (results, view) =
-            worktrees::fulltext_search_report(&mut search_client, &target, &params.query, limit)
-                .await?;
+            worktrees::fulltext_search_report(client, &target, &params.query, limit).await?;
         return Ok(SearchResponse {
             results: results.into_iter().map(Into::into).collect(),
             coverage: None,
             view: Some(view),
         });
     }
-    let repo = resolve_repo(&ctx.client, &params).await?;
-    let results =
-        search::fulltext_search(&mut search_client, &params.query, repo.id, limit).await?;
+    let repo = resolve_repo(client, &params).await?;
+    let results = search::fulltext_search(client, &params.query, repo.id, limit).await?;
     Ok(SearchResponse {
         results: results.into_iter().map(Into::into).collect(),
         coverage: None,
@@ -134,14 +133,21 @@ pub async fn search_fulltext(ctx: &SearchContext, params: SearchParams) -> Resul
 }
 
 pub async fn search_semantic(ctx: &SearchContext, params: SearchParams) -> Result<SearchResponse> {
+    let mut client = db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
+    search_semantic_on(ctx, &mut client, params).await
+}
+
+pub(super) async fn search_semantic_on<C>(
+    ctx: &SearchContext<C>,
+    client: &mut Client,
+    params: SearchParams,
+) -> Result<SearchResponse> {
     let limit = normalize_limit(params.limit)?;
-    let mut search_client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
-    if let Some(target) = resolve_worktree(ctx, &params).await? {
-        let embedder = family_embedder(ctx, target.family).await?;
+    if let Some(target) = resolve_worktree(ctx, client, &params).await? {
+        let embedder = family_embedder(ctx, client, target.family).await?;
         let embedding = embedder.embed(std::slice::from_ref(&params.query)).await?;
         let vector = embedding.into_iter().next().unwrap_or_default();
-        let family = muninn_core::family_store::get_family(&*ctx.client, target.family)
+        let family = muninn_core::family_store::get_family(client, target.family)
             .await?
             .ok_or_else(|| anyhow::anyhow!("family removed"))?;
         anyhow::ensure!(
@@ -149,7 +155,7 @@ pub async fn search_semantic(ctx: &SearchContext, params: SearchParams) -> Resul
             "query embedding dimension mismatch"
         );
         let (results, coverage, view) = worktrees::semantic_search_report(
-            &mut search_client,
+            client,
             &target,
             &vector,
             limit,
@@ -168,15 +174,15 @@ pub async fn search_semantic(ctx: &SearchContext, params: SearchParams) -> Resul
             view: Some(view),
         });
     }
-    let repo = resolve_repo(&ctx.client, &params).await?;
+    let repo = resolve_repo(client, &params).await?;
 
-    let embedder = family_embedder(ctx, repo.id).await?;
+    let embedder = family_embedder(ctx, client, repo.id).await?;
     let embedding = embedder.embed(std::slice::from_ref(&params.query)).await?;
     let query_vec = embedding.into_iter().next().unwrap_or_default();
     validate_query_dim(&query_vec, &repo)?;
 
     let (results, coverage) = worktrees::directory_semantic_search_report(
-        &mut search_client,
+        client,
         repo.id,
         &query_vec,
         limit,
@@ -232,8 +238,15 @@ pub async fn search_structural(
     ctx: &SearchContext,
     params: StructuralParams,
 ) -> Result<serde_json::Value> {
-    let mut search_client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
+    let mut client = db::connect_with_app_name(&ctx.config.database, "muninn-mcp-search").await?;
+    search_structural_on(ctx, &mut client, params).await
+}
+
+pub(super) async fn search_structural_on<C>(
+    ctx: &SearchContext<C>,
+    client: &mut Client,
+    params: StructuralParams,
+) -> Result<serde_json::Value> {
     let search_params = SearchParams {
         query: String::new(),
         repo: params.repo,
@@ -242,21 +255,22 @@ pub async fn search_structural(
         exact: None,
     };
     if params.relation == "definition" {
-        if let Some(target) = resolve_worktree(ctx, &search_params).await? {
+        if let Some(target) = resolve_worktree(ctx, client, &search_params).await? {
             let (symbols, view) =
-                worktrees::query_definitions_report(&mut search_client, &target, &params.symbol)
-                    .await?;
+                worktrees::query_definitions_report(client, &target, &params.symbol).await?;
             return Ok(serde_json::json!({"symbols": symbols, "candidates": [], "view": view}));
         }
-        let repo = resolve_repo(&ctx.client, &search_params).await?;
-        let symbols = graph::query_definitions(&mut search_client, repo.id, &params.symbol).await?;
+        let repo = resolve_repo(client, &search_params).await?;
+        let symbols = graph::query_definitions(client, repo.id, &params.symbol).await?;
         return Ok(serde_json::json!({"symbols": symbols, "candidates": []}));
     }
     let (relation, incoming) = structural_relation(&params.relation)?;
 
-    let (candidates, view) = if let Some(target) = resolve_worktree(ctx, &search_params).await? {
+    let (candidates, view) = if let Some(target) =
+        resolve_worktree(ctx, client, &search_params).await?
+    {
         let (candidates, coverage) = worktrees::query_relationships_report(
-            &mut search_client,
+            client,
             &target,
             &params.symbol,
             relation,
@@ -265,15 +279,9 @@ pub async fn search_structural(
         .await?;
         (candidates, Some(coverage))
     } else {
-        let repo = resolve_repo(&ctx.client, &search_params).await?;
-        let candidates = graph::query_relationships(
-            &mut search_client,
-            repo.id,
-            &params.symbol,
-            relation,
-            incoming,
-        )
-        .await?;
+        let repo = resolve_repo(client, &search_params).await?;
+        let candidates =
+            graph::query_relationships(client, repo.id, &params.symbol, relation, incoming).await?;
         (candidates, None)
     };
     let symbols: Vec<_> = candidates
@@ -291,15 +299,16 @@ pub async fn search_structural(
     Ok(response)
 }
 
-async fn resolve_worktree(
-    ctx: &SearchContext,
+async fn resolve_worktree<C>(
+    ctx: &SearchContext<C>,
+    client: &mut Client,
     params: &SearchParams,
 ) -> Result<Option<worktrees::Target>> {
     let Some(path) = params.repo.as_ref().or(params.cwd.as_ref()) else {
         return Ok(None);
     };
     let path = std::path::Path::new(path);
-    let pending = match worktrees::resolve(&ctx.client, path).await {
+    let pending = match worktrees::resolve(client, path).await {
         Ok(Some(target)) => return Ok(Some(target)),
         Ok(None) => None,
         Err(error) if error.is::<worktrees::PendingIndex>() => Some(error),
@@ -308,14 +317,14 @@ async fn resolve_worktree(
     let Some(git) = muninn_core::repo_resolver::discover_git_checkout(path).await? else {
         return Ok(None);
     };
-    let Some(repo) = worktrees::registered_family(&ctx.client, &git.root).await? else {
+    let Some(repo) = worktrees::registered_family(client, &git.root).await? else {
         return Ok(None);
     };
     if repo.paused {
         return pending.map_or(Ok(None), Err);
     }
     let (effective, policy) =
-        muninn_core::family_policy::runtime::config(&*ctx.client, repo.id, &git.root, &ctx.config)
+        muninn_core::family_policy::runtime::config(client, repo.id, &git.root, &ctx.config)
             .await?;
     let authorized = policy.as_ref().map_or(repo.ever_indexed, |view| {
         view.indexing_enabled && !view.paused
@@ -324,16 +333,14 @@ async fn resolve_worktree(
         return pending.map_or(Ok(None), Err);
     }
     let root = muninn_core::family_policy::runtime::root(
-        &*ctx.client,
+        client,
         repo.id,
         std::path::Path::new(&repo.path),
     )
     .await?;
-    let embedder = family_embedder(ctx, repo.id).await?;
-    let mut index_client =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-worktree-index").await?;
+    let embedder = family_embedder(ctx, client, repo.id).await?;
     worktrees::reconcile_requested_checkout(
-        &mut index_client,
+        client,
         repo.id,
         &root,
         &git.root,
@@ -344,11 +351,15 @@ async fn resolve_worktree(
         &effective.vendor,
     )
     .await?;
-    worktrees::resolve(&ctx.client, &git.root).await
+    worktrees::resolve(client, &git.root).await
 }
 
-async fn family_embedder(ctx: &SearchContext, id: Uuid) -> Result<Arc<dyn EmbeddingBackend>> {
-    match muninn_core::family_policy::runtime::policy(ctx.client.as_ref(), id).await? {
+async fn family_embedder<C>(
+    ctx: &SearchContext<C>,
+    client: &Client,
+    id: Uuid,
+) -> Result<Arc<dyn EmbeddingBackend>> {
+    match muninn_core::family_policy::runtime::policy(client, id).await? {
         Some(view) => {
             let config = muninn_core::family_policy::runtime::effective(&ctx.config, &view);
             if config.embeddings.backend == ctx.config.embeddings.backend
@@ -533,7 +544,7 @@ pub(super) async fn prepare_note(
         knowledge::NoteLocation::resolve(&ctx.client, &params.repo).await?
     };
     let embedder = match location.family_id {
-        Some(family) => family_embedder(ctx, family).await?,
+        Some(family) => family_embedder(ctx, &ctx.client, family).await?,
         None => Arc::clone(&ctx.embedder),
     };
 
@@ -585,16 +596,17 @@ pub(super) async fn write_note(
     Ok(item.into())
 }
 
-pub(super) async fn search_knowledge(
-    ctx: &SearchContext,
+pub(super) async fn search_knowledge_on<C>(
+    ctx: &SearchContext<C>,
+    reader: &mut Client,
     params: SearchKnowledgeParams,
     location: knowledge::NoteLocation,
 ) -> Result<KnowledgeSearchResponse> {
     let limit = normalize_limit(params.limit)?;
     let dimension = location.embedding_dim.unwrap_or(ctx.embedding_dim);
-    let vector = if knowledge::has_vectors(&ctx.client, &location, dimension).await? {
+    let vector = if knowledge::has_vectors(reader, &location, dimension).await? {
         let embedder = match location.family_id {
-            Some(family) => family_embedder(ctx, family).await?,
+            Some(family) => family_embedder(ctx, reader, family).await?,
             None => Arc::clone(&ctx.embedder),
         };
         match embedder.embed(std::slice::from_ref(&params.query)).await {
@@ -610,8 +622,6 @@ pub(super) async fn search_knowledge(
         None
     };
 
-    let mut reader =
-        db::connect_with_app_name(&ctx.config.database, "muninn-mcp-note-search").await?;
     let snapshot = reader
         .build_transaction()
         .read_only(true)
