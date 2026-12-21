@@ -1496,6 +1496,71 @@ pub(super) async fn verify_audits(
         restarted.contains(read) && !restarted.contains(warning),
         "{restarted}"
     );
+    let directory = parent.join("audit-snapshots");
+    let restart = || worktrees::AuditCache::persistent(directory.clone());
+    fs::write(root.join("text.png"), "readableword")?;
+    watcher = restart();
+    assert!(audit!().contains(read));
+    assert!(!found(client, &checkout, "readableword").await?.is_empty());
+    let checkpoint = directory.join(checkout.checkout.to_string());
+    let saved = fs::read(&checkpoint)?;
+    assert!(!String::from_utf8_lossy(&saved).contains("readableword"));
+    watcher = restart();
+    let restored = audit!();
+    assert!(!restored.contains(read), "{restored}");
+
+    // No events: detect an in-place edit with restored mtime, a deletion,
+    // a new file, and switches between binary and searchable text.
+    drop(watcher);
+    let modified = edited.metadata()?.modified()?;
+    fs::write(&edited, "thirdword")?;
+    fs::File::open(&edited)?.set_modified(modified)?;
+    fs::remove_file(&replaced)?;
+    fs::write(root.join("new"), "newfileword")?;
+    fs::write(root.join("binary.txt"), "nowtextword")?;
+    fs::write(root.join("text.png"), b"binary\0data")?;
+    watcher = restart();
+    let recovered = audit!();
+    assert!(
+        recovered.contains(read) && !recovered.contains("stable.txt"),
+        "{recovered}"
+    );
+    for term in ["thirdword", "newfileword", "nowtextword", "stableword"] {
+        assert!(!found(client, &checkout, term).await?.is_empty(), "{term}");
+    }
+    for term in ["otherword", "afterword", "readableword"] {
+        assert!(found(client, &checkout, term).await?.is_empty(), "{term}");
+    }
+    watcher = restart();
+    assert!(!audit!().contains(read));
+    fs::write(&checkpoint, b"torn")?;
+    watcher = restart();
+    assert!(audit!().contains(read));
+    watcher = restart();
+    assert!(!audit!().contains(read));
+
+    // A stale snapshot cannot reinstate previous versions or negative entries.
+    fs::write(&checkpoint, &saved)?;
+    watcher = restart();
+    let stale = audit!();
+    assert!(
+        stale.contains(read) && !stale.contains("stable.txt"),
+        "{stale}"
+    );
+    assert!(!found(client, &checkout, "thirdword").await?.is_empty());
+    let mut corrupt = fs::read(&checkpoint)?;
+    corrupt[0] ^= 1;
+    fs::write(&checkpoint, corrupt)?;
+    watcher = restart();
+    assert!(audit!().contains(read));
+    // Cache path unavailable. Publication and in-memory reuse must still work.
+    let blocked = parent.join("cache-is-a-file");
+    fs::write(&blocked, "untouched")?;
+    watcher = worktrees::AuditCache::persistent(blocked.clone());
+    assert!(audit!().contains(read));
+    assert!(!audit!().contains(read));
+    assert_eq!(fs::read_to_string(blocked)?, "untouched");
+
     store::delete_repo(client, repo.id).await?;
     println!("Warm audits, missed events and oversized notification transitions verified");
     Ok(())

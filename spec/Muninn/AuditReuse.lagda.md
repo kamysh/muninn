@@ -30,7 +30,7 @@ open import Data.Nat using (ℕ; _≟_)
 open import Data.Vec using (Vec)
 import Data.Vec.Properties as V
 open import Relation.Nullary using (yes; no)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong)
 open import Data.Empty using (⊥-elim)
 
 Key = Vec ℕ 11
@@ -119,4 +119,106 @@ onlyEntry true false true refl = refl , refl , refl
 
 rearmed : ∀ prior → warn true (publish true prior false) true ≡ true
 rearmed prior = refl
+```
+
+## Restarting with a published checkout
+
+A restart loses the event stream. Always enumerate the checkout again. Saving
+just the last event would miss a deletion while the watcher was down. Reading
+every file again would instead pay for every copy of the same image in every
+worktree. Save the last committed table in a disposable local cache, including
+negative observations. Save neither source bytes nor vectors. An event updates
+the affected entries in memory. A complete scan checkpoints the table after
+commit. A crash between checkpoints leaves older evidence subject to exactly
+the same validation. No database transaction waits for a cache write.
+
+The watcher uses an owner-private cache under XDG_CACHE_HOME (otherwise
+~/.cache), outside the checkout. Replace one checkout snapshot atomically.
+The format, analysis revision, storage identity, checkout and root must match.
+Check integrity before accepting the table. Missing, damaged or inaccessible
+evidence, a rebuild, or unavailable reliable change stamps force fresh reads.
+For example, a binary replaced by text with the same length and mtime still
+changes ctime or inode. A previous text entry also needs its exact published
+version. The key comparison above checks those per-file conditions after the
+snapshot has passed the outer checks. A failed cache write costs future reads
+but cannot roll back a publication.
+
+```agda
+data Snapshot : Set where
+  unavailable : Snapshot
+  verified : Entry → Snapshot
+
+restart : Snapshot → Key → Work
+restart unavailable now = read
+restart (verified entry) now = plan entry now
+
+restartHit : ∀ key → restart (verified (saved key)) key ≡ inherit
+restartHit = unchanged
+
+restartMiss : ∀ prior now → prior ≢ verified (saved now) →
+  restart prior now ≡ read
+restartMiss unavailable now different = refl
+restartMiss (verified cold) now different = refl
+restartMiss (verified (saved old)) now different =
+  missedEdit old now (λ eq → different (cong (λ k → verified (saved k)) eq))
+```
+
+## Rejecting binary data without reading the rest
+
+A file extension is only a convention. Check the actual bytes, including
+files without extensions. Read at most 4096 bytes per request within the
+existing size guard. Each block below records whether it reveals a NUL or an
+invalid UTF-8 sequence. Keep an incomplete final character for the next
+block. Reject a still incomplete character at EOF.
+The first such block decides rejection, even if a later block would fail
+to read. A clean prefix proves nothing about later blocks. Only at EOF
+can a candidate be accepted. No filename alone decides this test. The count measures
+application reads, since the kernel can read ahead independently.
+
+```agda
+open import Data.List using (List; []; _∷_; _++_; length)
+open import Data.Nat using (suc)
+
+blocks : List Bool → ℕ
+blocks [] = 0
+blocks (true ∷ _) = 1
+blocks (false ∷ rest) = suc (blocks rest)
+
+data Clear : List Bool → Set where
+  empty : Clear []
+  more : ∀ {xs} → Clear xs → Clear (false ∷ xs)
+
+stopAtFirst : ∀ prefix tail → Clear prefix →
+  blocks (prefix ++ (true ∷ tail)) ≡ suc (length prefix)
+stopAtFirst _ tail empty = refl
+stopAtFirst _ tail (more clean) = cong suc (stopAtFirst _ tail clean)
+
+readToEnd : ∀ input → Clear input → blocks input ≡ length input
+readToEnd _ empty = refl
+readToEnd _ (more clean) = cong suc (readToEnd _ clean)
+```
+
+A scanning thread owns one reusable 4 KiB scratch area. A PNG usually fails
+on the first block even under a text filename. A text file named with a PNG
+suffix remains searchable. For a large source file the accepted text must
+still be assembled for analysis. The bound applies only to the scratch
+area, independently of how many files a worker visits. A shorter remaining
+allowance (including the byte used to detect growth) caps the next request.
+For a reusable observation there is no content request at all.
+
+```agda
+open import Data.Nat using (_⊓_; _≤_)
+open import Data.Nat.Properties using (m⊓n≤m; m⊓n≤n)
+
+request : Work → ℕ → ℕ
+request inherit _ = 0
+request read remaining = 4096 ⊓ remaining
+
+boundedRead : ∀ remaining → request read remaining ≤ 4096 ×
+                            request read remaining ≤ remaining
+boundedRead remaining = m⊓n≤m 4096 remaining , m⊓n≤n 4096 remaining
+
+noRestartRead : ∀ key remaining →
+  request (restart (verified (saved key)) key) remaining ≡ 0
+noRestartRead key remaining rewrite restartHit key = refl
 ```

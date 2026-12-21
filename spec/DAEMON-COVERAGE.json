@@ -80,7 +80,7 @@
       "tokio::time::sleep": {"count": 2, "targets": ["job:watchBatch"]},
       "tokio::time::sleep_until": {"count": 1, "targets": ["job:watchBatch", "job:reconcileFamily"]},
       "watch_directories": {"count": 1, "targets": ["job:watchBatch"]},
-      "worktrees::AuditCache::default": {"count": 1, "targets": ["job:reconcileFamily"]},
+      "worktrees::AuditCache::persistent": {"count": 1, "targets": ["job:reconcileFamily"]},
       "worktrees::AuditCache::reconcile": {"count": 1, "targets": ["job:reconcileFamily"]}
     },
     "logging:start_summaries": {
