@@ -838,6 +838,24 @@ pub(super) async fn verify(target: &Target, client: &mut Client, parent: &Path) 
             .collect::<Vec<_>>()
     };
     let original = ids_scores(&local);
+    // Check the full precision score against the native operator independently
+    // of Muninn's query and any compatibility metadata for old clients.
+    let native = writer
+        .query(
+            &format!(
+                "SELECT c.id, 1::float8 - (c.embedding <=> $2) AS similarity
+         FROM {s}.chunks c JOIN {s}.checkout_file_versions m ON c.file_version=m.version
+         WHERE m.checkout=$1 AND c.embedding_state='embedded' AND (c.embedding <=> $2)<1
+         ORDER BY similarity DESC,c.id LIMIT 100"
+            ),
+            &[&t1.checkout, &pgvector::Vector::from(query.clone())],
+        )
+        .await?;
+    let expected = native
+        .iter()
+        .map(|r| (r.get::<_, uuid::Uuid>(0), r.get::<_, f64>(1).to_bits()))
+        .collect::<Vec<_>>();
+    assert_eq!(original, expected);
     writer
         .batch_execute(&format!(
             "ALTER TABLE {s}.vector_revision RENAME TO unavailable_revision"

@@ -700,7 +700,6 @@ async fn recover_loop(cfg: &GlobalConfig, pool: &db::watcher_pool::Pool) -> Resu
             // A recovery-only encoder must not remain resident for the
             // lifetime of the watcher after the last ticket has finished.
             ctx = None;
-            worktrees::clear_vector_cache().await;
         }
         for row in tickets {
             let id: String = row.get(0);

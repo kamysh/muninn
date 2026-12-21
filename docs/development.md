@@ -128,7 +128,9 @@ Text and vector queries rank versions referenced by the selected checkout.
 Hybrid search ranks both modalities against one snapshot before RRF. Semantic
 search reports vector coverage and candidate count. Set `exact: true` to
 rank all usable vectors in the selected checkout or directory. The
-default approximate mode ranks a bounded HNSW candidate pool.
+default mode permits approximation and currently returns the same exhaustive
+page. Both use pgvector cosine distance. An HNSW candidate cutoff before
+checkout filtering could exclude all visible matches.
 
 File watching and fallback Git discovery find edits, newly linked checkouts and
 worktree removal. A first search of a new linked checkout in an already indexed,

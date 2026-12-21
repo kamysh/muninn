@@ -120,12 +120,12 @@ Use a lossless identity for each path and chunk pair so equal chunks in
 two files cannot inflate recall. Exact lookup remains a safe fallback.
 
 ```agda
-  module Semantic (input : QueryVector) (inventory : Source.Inventory) where
+  module Semantic (db : Numeric.PgVector) (input : QueryVector) (inventory : Source.Inventory) where
     queryValues = V.Value.values (QueryVector.value input)
     record Candidate : Set where
       field hit : Source.Hit
             vector : Source.Semantic hit
-            similarity : Numeric.Cosine queryValues (V.Value.values (Source.Semantic.value vector))
+            similarity : Numeric.Cosine db queryValues (V.Value.values (Source.Semantic.value vector))
     rank : Candidate → Numeric.Rank
     rank candidate = Numeric.Cosine.rank (Candidate.similarity candidate)
     module Selection = Select.For Candidate (λ c → Hit.key (Candidate.hit c)) (λ c → Hit.path (Candidate.hit c)) rank
@@ -134,7 +134,7 @@ two files cannot inflate recall. Exact lookup remains a safe fallback.
     record Universe : Set where
       field coverage : Source.SemanticInventory inventory
             evaluated : ∀ hit → hit ∈ Source.Inventory.items inventory → (ready : Source.Semantic hit) →
-              Numeric.Evaluation queryValues (V.Value.values (Source.Semantic.value ready))
+              Numeric.Evaluation db queryValues (V.Value.values (Source.Semantic.value ready))
             items : List Candidate
             complete : ∀ candidate → Selection.Present candidate items
     identity : Candidate → P.Hit

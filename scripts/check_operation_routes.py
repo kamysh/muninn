@@ -40,7 +40,6 @@ EFFECT = {
 SUPPORT = {
     'checkoutSearch': 'crates/core/src/worktrees/search.rs',
     'fusion': 'crates/core/src/worktrees/search/fusion.rs',
-    'inventory': 'crates/core/src/worktrees/search/cache.rs',
     'policyStore': 'crates/core/src/family_policy/store.rs',
     'registration': 'crates/core/src/family_policy/registration.rs',
     'authorization': 'crates/core/src/family_policy/start.rs',
@@ -48,11 +47,12 @@ SUPPORT = {
 }
 TRANSITIONS = {
     ('checkoutSearch', 'hybrid_search_report'): ['maintenance::read(', 'visibility_epoch(', 'hidden_paths(', 'fusion::page(', 'tx.commit()', 'visibility_epoch('],
-    ('fusion', 'page'): ['hidden.is_empty()', 'cache::ranked(tx,target,q,i64::MAX,true)', 'scan(tx,target,q,hidden)', 'merge(vectors,words)', 'hit.discount(tier==2)', 'diverse(&known,limit)'],
+    ('fusion', 'page'): ['scan(tx,target,q,hidden)', 'merge(vectors,words)', 'hit.discount(tier==2)', 'diverse(&known,limit)'],
     ('fusion', 'discount'): ['if vendor', 'self.num*=3', 'self.den*=10'],
     ('fusion', 'merge'): ['[vectors,words]', '60+u128::from(', 'h.num=h.den+rank', 'h.den*=rank', 'sort_unstable_by(Hit::order)'],
     ('fusion', 'diverse'): ['seen.entry(path)', '*count<=3', '.take(limit)'],
-    ('inventory', 'ranked'): ['CACHE.lock()', 'v.key==key', 'next.refresh(', 'inventory.rank('],
+    ('fusion', 'scan'): ['common(&s, "$2")','query_raw(', 'ids.push('],
+    ('checkoutSearch', 'semantic_snapshot'): ['scope.predicate()', 'scope.inventory(&s, "$4")', 'scope.hidden()'],
     ('policyStore', 'apply_path'): ['client.transaction()', 'apply_locked(', 'mutation::seal(', 'tx.commit()'],
     ('policyStore', 'recreate_profile'): ['worktrees::lock(', 'mutation::seal(', 'tx.commit()'],
     ('policyStore', 'convert_directory'): ['worktrees::lock(', 'mutation::seal(', 'tx.commit()'],
@@ -149,6 +149,14 @@ def verify(overrides=None):
     paths = dict(re.findall(r'^path (\w+) = "([^"]+)"', catalog, re.M))
     paths.update(SUPPORT)
     sources = {k: definition_tokens((overrides or {}).get(k, (ROOT/v).read_text())) for k, v in paths.items()}
+    for src, fn, operator, order in [
+        ('fusion', 'scan', '1::float8-(embedding<=>$3)', 'ORDERBYcosineDESC,id'),
+        ('checkoutSearch', 'semantic_snapshot', '1::float8-(embedding<=>$2)', 'ORDERBYcosineDESC,idLIMIT$3'),
+    ]:
+        for route in body(sources[src], fn):
+            sql = next((''.join(t.split()).strip('"') for t in route if t.startswith('"WITH ')), '')
+            if operator not in sql or order not in sql or (src == 'fusion' and not sql.endswith(order)):
+                raise ValueError(f'{src}.{fn} must rank visible vectors with pgvector before pagination')
     check_watcher_connections(sources)
     entries = re.findall(r'^(?:cliSite|tuiSite|mcpSite|mcpAdminSite|mcpContinuationSite) ?(\w*) = site (\w+) "([^"]+)"', catalog, re.M)
     entries = [(k or 'conversationContinuation', src, fn) for k, src, fn in entries]
