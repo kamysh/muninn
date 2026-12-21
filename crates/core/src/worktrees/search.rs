@@ -1,9 +1,7 @@
-mod cache;
 mod fusion;
 use super::{schema, CheckoutCoverage, Target};
 use crate::{search::MAX_LIMIT, types::*};
 use anyhow::{ensure, Result};
-pub use cache::clear_vector_cache;
 use pgvector::Vector;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio_postgres::{Client, GenericClient, Row, Transaction};
@@ -159,7 +157,7 @@ pub struct SemanticCoverage {
 }
 
 /// Read the eligible inventory and results from the same checkout snapshot.
-/// HNSW provides candidates only. Both modes rank with binary64 cosine.
+/// Both modes use the exhaustive pgvector ranking for the visible inventory.
 pub async fn semantic_search_report(
     client: &mut Client,
     target: &Target,
@@ -173,9 +171,6 @@ pub async fn semantic_search_report(
         "query embedding must be finite and nonzero"
     );
     super::ensure_checkout_schema(client, target.family).await?;
-    client
-        .batch_execute("SET hnsw.iterative_scan = strict_order")
-        .await?;
     loop {
         let tx = crate::maintenance::read(client, target.family).await?;
         let expected = visibility_epoch(&tx, target).await?;
@@ -209,9 +204,6 @@ pub async fn directory_semantic_search_report(
         crate::embeddings::usable_vector(query),
         "query embedding must be finite and nonzero"
     );
-    client
-        .batch_execute("SET hnsw.iterative_scan = strict_order")
-        .await?;
     let tx = crate::maintenance::read(client, family).await?;
     let hidden: Vec<_> = crate::maintenance::legacy_hidden_paths(&tx, family)
         .await?
@@ -279,59 +271,42 @@ async fn semantic_snapshot(
 ) -> Result<(Vec<(SearchResult, f64)>, SemanticCoverage)> {
     let s = schema(target.family);
     let v = Vector::from(query.to_vec());
-    if matches!(scope, SemanticScope::Checkout(hidden) if hidden.is_empty()) {
-        if let Some(page) = cache::search(tx, target, query, limit, exact).await? {
-            return Ok(page);
-        }
-    }
-    let budget = (limit * 10).min(MAX_LIMIT);
     let eligible = scope.predicate();
-    let usable =
-        "embedding_state='embedded' AND embedding IS NOT NULL AND vector_norm(embedding)>0";
-    let pool_bound = if exact {
-        ""
-    } else {
-        "ORDER BY embedding <=> $2 LIMIT $4"
-    };
+    // Materialize scalar scores, never the vectors. Aggregate first so even an
+    // empty result page reports coverage for the same eligible inventory.
     let sql = format!(
-        "WITH {}, pool AS MATERIALIZED (
-            SELECT id,embedding FROM {s}.chunks WHERE {eligible} AND {usable} {pool_bound}
-        ), scored AS MATERIALIZED (
-            SELECT p.id, LEAST(1::float8, a.dot/(sqrt(a.left_norm)*sqrt(a.right_norm))) AS cosine
-            FROM pool p CROSS JOIN LATERAL (
-                SELECT sum(x::float8*y::float8 ORDER BY n DESC) AS dot,
-                       sum(x::float8*x::float8 ORDER BY n DESC) AS left_norm,
-                       sum(y::float8*y::float8 ORDER BY n DESC) AS right_norm
-                FROM unnest(p.embedding::real[], $2::public.vector::real[]) WITH ORDINALITY AS w(x,y,n)
-            ) a
+        "WITH {}, scored AS MATERIALIZED (
+            SELECT id,embedding_state='pending' AS pending,
+                CASE WHEN embedding_state='embedded' AND embedding IS NOT NULL
+                          AND vector_norm(embedding)>0
+                     THEN 1::float8 - (embedding <=> $2) END AS cosine
+            FROM {s}.chunks WHERE {eligible}
+        ), coverage AS (
+            SELECT count(*) AS total, count(cosine) AS usable,
+                   count(*) FILTER (WHERE pending) AS pending,
+                   count(*) FILTER (WHERE cosine NOT BETWEEN -1 AND 1) AS invalid
+            FROM scored
+        ), page AS (
+            SELECT id,cosine FROM scored WHERE cosine>0 ORDER BY cosine DESC,id LIMIT $3
         )
-        SELECT c.*,r.cosine,r.cosine::real AS score, pool_size.examined
-        FROM (SELECT count(*) AS examined FROM pool) pool_size
-        LEFT JOIN (SELECT id,cosine FROM scored WHERE cosine>0 ORDER BY cosine DESC,id LIMIT $3) r ON true
-        LEFT JOIN {s}.chunks c ON c.id=r.id ORDER BY r.cosine DESC,r.id",
-        scope.inventory(&s, if exact { "$4" } else { "$5" })
+        SELECT coverage.*,c.id,c.file_path,c.start_line,c.end_line,c.content,c.tier,
+               c.embedding_state,p.cosine,p.cosine::real AS score
+        FROM coverage LEFT JOIN page p ON true LEFT JOIN {s}.chunks c ON c.id=p.id
+        ORDER BY p.cosine DESC,p.id",
+        scope.inventory(&s, "$4")
     );
-    let count_sql = format!(
-        "WITH {} SELECT count(*) AS total, count(*) FILTER (WHERE {usable}) AS usable,
-          count(*) FILTER (WHERE embedding_state='pending') AS pending
-          FROM {s}.chunks WHERE {eligible}",
-        scope.inventory(&s, "$2")
-    );
-    let hidden = scope.hidden();
-    let count = tx
-        .query_one(&count_sql, &[&target.checkout, hidden])
+    let mut found = tx
+        .query(&sql, &[&target.checkout, &v, &limit, scope.hidden()])
         .await?;
+    let count = &found[0];
+    ensure!(
+        count.get::<_, i64>("invalid") == 0,
+        "invalid pgvector cosine distance"
+    );
     let total: i64 = count.get("total");
     let usable: i64 = count.get("usable");
     let pending: i64 = count.get("pending");
-    let mut found = if exact {
-        tx.query(&sql, &[&target.checkout, &v, &limit, hidden])
-            .await?
-    } else {
-        tx.query(&sql, &[&target.checkout, &v, &limit, &budget, hidden])
-            .await?
-    };
-    let candidate_count = found[0].get("examined");
+    let candidate_count = usable;
     found.retain(|row| row.get::<_, Option<f64>>("cosine").is_some());
     let scores: Vec<f64> = found.iter().map(|row| row.get("cosine")).collect();
     let coverage = SemanticCoverage {

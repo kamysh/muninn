@@ -99,11 +99,10 @@ rational scores, preserves first occurrence on ties, discounts vendor hits
 and limits a path to three winners. Metadata reads may stop only when the
 undiscounted next candidate already loses to the final winner. Bodies are
 fetched after selection. The legacy directory path remains separate.
-[VectorCache](Muninn/VectorCache.lagda.md) proves inventory substitution
-preserves the fused page for arbitrary ranking, path and vendor functions.
-An isolated mutation truncating the vector ranking before fusion failed
-Agda verification. A Rust regression exercises a rank-101 overlap. Another
-compares interleaved vector scoring against scalar reverse-order sums.
+[NativeSearch](Muninn/NativeSearch.lagda.md) proves that projecting the
+full ranked stream to identities preserves the fused page. The rank-101
+regression checks that a lexical hit keeps a deep semantic contribution.
+The timings below predate the switch to native pgvector scoring.
 
 The watcher serializes typed graph records directly. Definition queries
 filter names inside PostgreSQL before decoding results. They still scan

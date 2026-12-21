@@ -14,11 +14,11 @@ class RouteTests(unittest.TestCase):
 
     def test_mutations(self):
         cases = [
-            ('fusion', 'core/src/worktrees/search/fusion.rs', 'i64::MAX', '100'),
+            ('fusion', 'core/src/worktrees/search/fusion.rs', 'ORDER BY cosine DESC,id', 'ORDER BY cosine DESC,id LIMIT 100'),
             ('fusion', 'core/src/worktrees/search/fusion.rs', 'tier == 2', 'tier == 1'),
             ('fusion', 'core/src/worktrees/search/fusion.rs', '*count <= 3', '*count <= 4'),
             ('fusion', 'core/src/worktrees/search/fusion.rs', 'h.den + rank', '1 + rank'),
-            ('inventory', 'core/src/worktrees/search/cache.rs', 'v.key == key', 'v.key.checkout == key.checkout'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'embedding <=> $2', 'embedding <-> $2'),
             ('checkoutSearch','core/src/worktrees/search.rs','fusion::page(', 'query_snapshot('),
             ('policyStore', 'core/src/family_policy/store.rs', 'mutation::seal(', 'mutation::skip('),
             ('mutation', 'core/src/mutation.rs', 'return Ok(saved)', 'return Ok(other)'),

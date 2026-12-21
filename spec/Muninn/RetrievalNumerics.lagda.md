@@ -1,9 +1,26 @@
+# From pgvector distance to a search score
+
+PostgreSQL stores single-precision coordinates. The binary32 witness below
+identifies those inputs exactly. It does not prescribe a reduction order
+inside the database. The external observation is the result of pgvector
+`stored <=> query` for that pair in one snapshot. The adapter must return
+that value. The proofs do not verify the extension or its CPU instructions.
+
+Muninn subtracts that distance from one in double precision. A distance of
+0.25 gives a similarity of 0.75. At distance one there is no positive match.
+A second dot product in Rust or an expansion into one SQL row per coordinate
+would introduce another rounding rule. Near ties can change order across
+engines. Use the same observation for every comparison, break score ties by
+identity, and round for display only after selection. A failed or nonfinite
+calculation cannot certify either branch of a successful evaluation.
+
+```agda
 {-# OPTIONS --safe #-}
--- Stored binary32 values are widened exactly; scoring itself is binary64.
+
 module Muninn.RetrievalNumerics where
 import Muninn.VectorData as V
 open import Muninn.Float using (Float; fromℕF; _+F_; _*F_; _/F_)
-open import Agda.Builtin.Float using (primFloatNegate; primFloatMinus; primFloatSqrt; primFloatLess; primFloatIsNaN; primFloatIsInfinite; primFloatToRatio)
+open import Agda.Builtin.Float using (primFloatNegate; primFloatMinus; primFloatLess; primFloatIsNaN; primFloatIsInfinite; primFloatToRatio)
 open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _^_; _∸_; _<_; _≤_; _≤?_)
 open import Data.Integer using (+_)
 open import Data.Bool using (Bool; true; false)
@@ -35,20 +52,12 @@ record Stored32 (values : List Float) : Set where
   field words : List Binary32
         exactWidening : map widen words ≡ values
 
-dot64 : List Float → List Float → Float
-dot64 [] ys = fromℕF 0
-dot64 (x ∷ xs) [] = fromℕF 0
-dot64 (x ∷ xs) (y ∷ ys) = (x *F y) +F dot64 xs ys
-cosine64 : List Float → List Float → Float
-cosine64 xs ys = dot64 xs ys /F (primFloatSqrt (dot64 xs xs) *F primFloatSqrt (dot64 ys ys))
+record PgVector : Set where
+  field
+    distance : List Float → List Float → Float
 
--- Only final cosine roundoff is clamped. No arbitrary score may replace it.
-clampCosine : Float → Float
-clampCosine value with primFloatLess (fromℕF 1) value
-... | true = fromℕF 1
-... | false with primFloatLess value (primFloatNegate (fromℕF 1))
-...   | true = primFloatNegate (fromℕF 1)
-...   | false = value
+similarity : PgVector → List Float → List Float → Float
+similarity db query stored = primFloatMinus (fromℕF 1) (PgVector.distance db stored query)
 
 -- The exact rational image of the *computed* binary64 score supplies ordering.
 -- This avoids asserting algebraic laws that rounded Float operations lack.
@@ -61,21 +70,22 @@ record Rank : Set where
         denominatorPositive : 0 < denominator
         exactRatio : primFloatToRatio value ≡ (+ numerator , + denominator)
 
-record Cosine (query stored : List Float) : Set where
+record Cosine (db : PgVector) (query stored : List Float) : Set where
   field rank : Rank
-        calculated : Rank.value rank ≡ clampCosine (cosine64 query stored)
+        calculated : Rank.value rank ≡ similarity db query stored
         bounded : Rank.numerator rank ≤ Rank.denominator rank
-        rawFinite : V.finite (cosine64 query stored ∷ []) ≡ true
+        rawFinite : V.finite (similarity db query stored ∷ []) ≡ true
 
 -- A nonpositive result is a legitimate non-match, not missing numerical work.
 -- Exhaustive evaluation must classify every usable vector by this fixed rule.
-data Evaluation (query stored : List Float) : Set where
-  positive : Cosine query stored → Evaluation query stored
-  nonpositive : primFloatLess (fromℕF 0) (clampCosine (cosine64 query stored)) ≡ false →
-    primFloatIsNaN (cosine64 query stored) ≡ false →
-    primFloatIsInfinite (cosine64 query stored) ≡ false → Evaluation query stored
+data Evaluation (db : PgVector) (query stored : List Float) : Set where
+  positive : Cosine db query stored → Evaluation db query stored
+  nonpositive : primFloatLess (fromℕF 0) (similarity db query stored) ≡ false →
+    primFloatIsNaN (similarity db query stored) ≡ false →
+    primFloatIsInfinite (similarity db query stored) ≡ false → Evaluation db query stored
 
 before : Rank → Rank → Bool
 before first second with (Rank.numerator second * Rank.denominator first) ≤? (Rank.numerator first * Rank.denominator second)
 ... | yes _ = true
 ... | no _ = false
+```

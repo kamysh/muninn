@@ -65,24 +65,11 @@ of those stored values, including subnormals and signed zero. A merely finite
 binary64 vector is insufficient evidence of a valid storage representation.
 Query vectors use the same representation and the actual repository profile.
 
-Cosine dot products, norms and division use the stated binary64 operations on
-those stored coordinates. Only the final cosine roundoff is clamped to [-1,1].
-A positive result must certify the actual calculated score, finite raw
-calculation, positive finite returned score and upper bound of one. Every
-usable vector is classified as a positive match or a finite nonpositive
-non-match. There is no silent branch that omits a vector because numerical
-evaluation was not completed.
-
-The exact rational image of the computed binary64 value is used for comparison;
-the specification does not assume real-number algebra for rounded arithmetic.
-Ties use immutable chunk identity followed by the path's character order.
-The old claim that unconstrained binary64 values simply approximate binary32
-storage is replaced by this explicit representation boundary.
-
-This does not prove the external storage codec, PostgreSQL or CPU arithmetic
-implementation. The existing #52 correspondence must establish exact widening,
-the stated arithmetic sequence and all numerical admission certificates. The
-module supplies no postulates claiming those obligations are already discharged.
+Use the [pgvector distance contract](Muninn/RetrievalNumerics.lagda.md).
+Calculate one minus the native cosine distance. Only positive, finite
+scores up to one are matches. Keep the double precision score through
+ordering. Ties use immutable chunk identity followed by the path's
+character order. Compare against the same database operator and snapshot.
 
 ## Exact and approximate lookup
 

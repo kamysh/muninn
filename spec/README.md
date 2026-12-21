@@ -235,7 +235,7 @@ Exceptional coordination follows the
 
 [Retrieval](RETRIEVAL.md) binds matches to the current eligible checkout, actual
 postings and vector associations, the stored binary32 representation and
-binary64 scoring. Stored vector payloads stay uninterpreted; the adapter
+pgvector cosine distance with binary64 score conversion. Stored vector payloads stay uninterpreted; the adapter
 supplies the typed decode with a consistency obligation. Exact mode requires
 global completeness; approximate mode reports its weaker candidate guarantee.
 All responses preserve numerical and page bounds and expose actual semantic

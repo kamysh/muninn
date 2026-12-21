@@ -74,28 +74,30 @@ async fn scan(
     hidden: &[Uuid],
 ) -> Result<Vec<Uuid>> {
     let s = schema(target.family);
-    let sql=format!("WITH {} SELECT c.id,c.embedding FROM {s}.chunks c JOIN {s}.checkout_file_versions m
-     ON c.file_version=m.version WHERE m.checkout=$1 AND m.version=ANY((SELECT versions FROM eligible)::uuid[])
-     AND c.embedding_state='embedded' AND c.embedding IS NOT NULL",common(&s,"$2"));
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 2] = [&target.checkout, &hidden];
+    // All positive vector ranks contribute to fusion, even beyond the page.
+    let sql = format!(
+        "WITH {}, scored AS (
+            SELECT id,1::float8 - (embedding <=> $3) AS cosine FROM {s}.chunks
+            WHERE file_version=ANY((SELECT versions FROM eligible)::uuid[])
+              AND embedding_state='embedded' AND embedding IS NOT NULL AND vector_norm(embedding)>0
+        )
+        SELECT id,cosine FROM scored WHERE cosine>0 ORDER BY cosine DESC,id",
+        common(&s, "$2")
+    );
+    let vector = Vector::from(q.to_vec());
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] =
+        [&target.checkout, &hidden, &vector];
     let stream = tx.query_raw(&sql, params).await?;
     tokio::pin!(stream);
-    let norm = cache::dot(q, q).sqrt();
-    let mut scores = Vec::new();
+    let mut ids = Vec::new();
     while let Some(row) = stream.try_next().await? {
-        let v: Vector = row.try_get(1)?;
-        let x = v.as_slice();
-        ensure!(x.len() == q.len(), "query embedding dimension mismatch");
-        let len = cache::dot(x, x).sqrt();
-        if len > 0. && len.is_finite() {
-            let score = (cache::dot(x, q) / (len * norm)).min(1.);
-            if score > 0. {
-                scores.push((row.try_get::<_, Uuid>(0)?, score));
-            }
-        }
+        ensure!(
+            row.try_get::<_, f64>("cosine")? <= 1.,
+            "invalid pgvector cosine distance"
+        );
+        ids.push(row.try_get("id")?);
     }
-    scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(scores.into_iter().map(|(id, _)| id).collect())
+    Ok(ids)
 }
 
 pub(super) async fn page(
@@ -106,20 +108,9 @@ pub(super) async fn page(
     limit: usize,
     hidden: &[Uuid],
 ) -> Result<Vec<SearchResult>> {
-    ensure!(
-        cache::dot(q, q) > 0. && q.iter().all(|n| n.is_finite()),
-        "invalid query vector"
-    );
+    ensure!(crate::embeddings::usable_vector(q), "invalid query vector");
     let s = schema(target.family);
-    let cached = if hidden.is_empty() {
-        cache::ranked(tx, target, q, i64::MAX, true).await?
-    } else {
-        None
-    };
-    let vectors = match cached {
-        Some((scores, _)) => scores.into_iter().map(|(id, _)| id).collect(),
-        None => scan(tx, target, q, hidden).await?,
-    };
+    let vectors = scan(tx, target, q, hidden).await?;
     let sql=format!("WITH {} SELECT c.id FROM {s}.chunks c WHERE c.file_version=ANY((SELECT versions FROM eligible)::uuid[])
        AND ts_vector @@ plainto_tsquery('english',$2) ORDER BY ts_rank(ts_vector,plainto_tsquery('english',$2)) DESC,c.id",common(&s,"$3"));
     let words = tx

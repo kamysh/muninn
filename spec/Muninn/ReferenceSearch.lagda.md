@@ -41,6 +41,7 @@ record Evidence : Set where
   field
     scans : Sources
     dictionary : T.Engine
+    pgvector : N.PgVector
     content path : Hit → String
     fileKey chunkKey : Hit → ℕ
     queryVector : Checkout → Revision → String → V.Value
@@ -144,8 +145,8 @@ module Compute (facts : Evidence) (env : Reference) where
       wordsMatch x = meaningful (normalize q) (normalize (content x))
 
       similarity : Hit → Float
-      similarity x = N.clampCosine (N.cosine64 (V.Value.values (queryVector c v q))
-        (V.Value.values (storedVector c v x)))
+      similarity x = N.similarity pgvector (V.Value.values (queryVector c v q))
+        (V.Value.values (storedVector c v x))
 
       endpoint : Hit → Bool
       endpoint x = code x ∧ present definition x ∧ readyFor (key definition x)
