@@ -93,14 +93,14 @@ unchanged. Both fixtures were removed after use.
 ### Hybrid retrieval and structural memory
 
 The checkout SQL discarded contributions below a fixed candidate cutoff
-and omitted tier discount and per-file diversity. The new route ranks
-all positive vectors and lexical matches in one snapshot. It compares
+and omitted tier discount and per-file diversity. The current route ranks
+both bounded candidate streams in one snapshot. It compares
 rational scores, preserves first occurrence on ties, discounts vendor hits
 and limits a path to three winners. Metadata reads may stop only when the
 undiscounted next candidate already loses to the final winner. Bodies are
-fetched after selection. The legacy directory path remains separate.
+fetched after selection. Directory queries use the same fusion rule.
 [NativeSearch](Muninn/NativeSearch.lagda.md) proves that projecting the
-full ranked stream to identities preserves the fused page. The rank-101
+observed ranked stream to identities preserves the fused page. The rank-101
 regression checks that a lexical hit keeps a deep semantic contribution.
 The timings below predate the switch to native pgvector scoring.
 

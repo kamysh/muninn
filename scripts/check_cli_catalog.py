@@ -297,7 +297,7 @@ def main():
         'crates/cli/src/main.rs', 'crates/cli/src/tui/mod.rs',
         'crates/cli/src/tui/global.rs', 'crates/cli/src/tui/model.rs', 'crates/cli/src/tui/backend.rs'}}
     count = validate(manifest, sources, (ROOT / 'spec/Muninn/Catalog.agda').read_text(),
-                     (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text(),
+                     (ROOT / 'spec/Muninn/CatalogInputs.lagda.md').read_text(),
                      (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text())
     print(f'{count} CLI/TUI declaration variants have formal catalog mappings')
     print('Branch behavior, proof registration and effect correspondence remain unchecked (#51, #52).')

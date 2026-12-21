@@ -47,12 +47,12 @@ SUPPORT = {
 }
 TRANSITIONS = {
     ('checkoutSearch', 'hybrid_search_report'): ['maintenance::read(', 'visibility_epoch(', 'hidden_paths(', 'fusion::page(', 'tx.commit()', 'visibility_epoch('],
-    ('fusion', 'page'): ['scan(tx,target,q,hidden)', 'merge(vectors,words)', 'hit.discount(tier==2)', 'diverse(&known,limit)'],
+    ('fusion', 'page'): ['vector_candidates(tx,target,q,depth,false,scope)', 'scope.inventory(', 'scope.predicate()', 'merge(vectors,words)', 'hit.discount(tier==2)', 'diverse(&known,limit)'],
     ('fusion', 'discount'): ['if vendor', 'self.num*=3', 'self.den*=10'],
     ('fusion', 'merge'): ['[vectors,words]', '60+u128::from(', 'h.num=h.den+rank', 'h.den*=rank', 'sort_unstable_by(Hit::order)'],
     ('fusion', 'diverse'): ['seen.entry(path)', '*count<=3', '.take(limit)'],
-    ('fusion', 'scan'): ['common(&s, "$2")','query_raw(', 'ids.push('],
-    ('checkoutSearch', 'semantic_snapshot'): ['scope.predicate()', 'scope.inventory(&s, "$4")', 'scope.hidden()'],
+    ('checkoutSearch', 'vector_candidates'): ['scope.inventory(&s,"$4")', 'scope.predicate()', 'if !exact && scope.large_view(', 'tx.query(', 'scope.hidden()', 'Pool::read(rows,false)', 'if pool.ids.len()>=depth as usize', 'Pool::read(', 'tx.query('],
+    ('checkoutSearch', 'semantic_snapshot'): ['vector_candidates(tx,target,query,limit,exact,&scope)', 'scope.predicate()', 'scope.inventory(', 'scope.hidden()', 'hydrate('],
     ('policyStore', 'apply_path'): ['client.transaction()', 'apply_locked(', 'mutation::seal(', 'tx.commit()'],
     ('policyStore', 'recreate_profile'): ['worktrees::lock(', 'mutation::seal(', 'tx.commit()'],
     ('policyStore', 'convert_directory'): ['worktrees::lock(', 'mutation::seal(', 'tx.commit()'],
@@ -149,14 +149,18 @@ def verify(overrides=None):
     paths = dict(re.findall(r'^path (\w+) = "([^"]+)"', catalog, re.M))
     paths.update(SUPPORT)
     sources = {k: definition_tokens((overrides or {}).get(k, (ROOT/v).read_text())) for k, v in paths.items()}
-    for src, fn, operator, order in [
-        ('fusion', 'scan', '1::float8-(embedding<=>$3)', 'ORDERBYcosineDESC,id'),
-        ('checkoutSearch', 'semantic_snapshot', '1::float8-(embedding<=>$2)', 'ORDERBYcosineDESC,idLIMIT$3'),
-    ]:
-        for route in body(sources[src], fn):
-            sql = next((''.join(t.split()).strip('"') for t in route if t.startswith('"WITH ')), '')
-            if operator not in sql or order not in sql or (src == 'fusion' and not sql.endswith(order)):
-                raise ValueError(f'{src}.{fn} must rank visible vectors with pgvector before pagination')
+    for route in body(sources['checkoutSearch'], 'vector_candidates'):
+        sql = [''.join(t.split()).strip('"') for t in route if t.startswith('"')]
+        if (not any('scoredASMATERIALIZED(' in q
+                    and 'FROMscoredWHEREcosine>0ORDERBYcosineDESC,idLIMIT$3' in q
+                    and q.count('WHERE{eligible}') == 2
+                    and 'ANDpublic.vector_norm(embedding)>0)ISNOTTRUE' in q
+                    and 'badONc.id=bad.id' in q
+                    and 'CASEWHENbad.idISNULLTHEN1::float8-(embedding<=>$2)' in q for q in sql) or
+                not any('poolASMATERIALIZED(' in q and '1::float8-(embedding<=>$2)' in q
+                        and 'WHERE{eligible}' in q and 'ORDERBYembedding<=>$2LIMIT$5)' in q
+                        and q.endswith('ORDERBYcosineDESC,idLIMIT$3') for q in sql)):
+            raise ValueError('vector retrieval lost native distance, eligibility or deterministic pagination')
     check_watcher_connections(sources)
     entries = re.findall(r'^(?:cliSite|tuiSite|mcpSite|mcpAdminSite|mcpContinuationSite) ?(\w*) = site (\w+) "([^"]+)"', catalog, re.M)
     entries = [(k or 'conversationContinuation', src, fn) for k, src, fn in entries]

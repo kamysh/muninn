@@ -1,7 +1,6 @@
 use crate::store::chunks_ref;
 use crate::types::{Chunk, EmbeddingState, LineRange, SearchResult, Tier};
 use anyhow::Result;
-use pgvector::Vector;
 use std::collections::HashMap;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -96,66 +95,18 @@ pub async fn semantic_search(
     if let Some(target) = crate::worktrees::base_target(client, repo_id).await? {
         return crate::worktrees::semantic_search(client, &target, query_embedding, limit).await;
     }
-    let guard = crate::maintenance::read(client, repo_id).await?;
-    let hidden: Vec<_> = crate::maintenance::legacy_hidden_paths(&guard, repo_id)
-        .await?
-        .into_iter()
-        .collect();
-    semantic_search_unlocked(guard.client(), query_embedding, repo_id, limit, &hidden).await
-}
-
-async fn semantic_search_unlocked(
-    client: &Client,
-    query_embedding: &[f32],
-    repo_id: Uuid,
-    limit: i64,
-    hidden: &[String],
-) -> Result<Vec<SearchResult>> {
-    let table = chunks_ref(repo_id);
-    let vec = Vector::from(query_embedding.to_vec());
-
-    let rows = client
-        .query(
-            &format!(
-                r#"
-        SELECT id, repo_id, file_path, start_line, end_line, content,
-               (1 - (embedding <=> $1))::float4 AS score
-        FROM {table}
-        WHERE embedding IS NOT NULL
-          AND file_version IS NULL
-          AND file_path <> ALL($3::text[])
-          AND (1 - (embedding <=> $1)) > 0.0
-        ORDER BY embedding <=> $1
-        LIMIT $2
-        "#
-            ),
-            &[&vec, &limit, &hidden],
-        )
-        .await?;
-
-    rows.into_iter()
-        .map(|row| {
-            Ok(SearchResult {
-                score: row.try_get::<_, f32>("score")?,
-                chunk: Chunk {
-                    id: row.try_get("id")?,
-                    repo_id: row.try_get("repo_id")?,
-                    file_path: row.try_get("file_path")?,
-                    range: LineRange {
-                        start: row.try_get::<_, i32>("start_line")? as u32,
-                        end: row.try_get::<_, i32>("end_line")? as u32,
-                    },
-                    content: row.try_get("content")?,
-                    embedding: None,
-                    // tier is surfaced into ranking in Task 6 (SELECT + read);
-                    // until then the row-map defaults to Tier1.
-                    tier: Tier::Tier1,
-                    embedding_state: EmbeddingState::Embedded,
-                    content_hash: None,
-                },
-            })
-        })
-        .collect()
+    Ok(crate::worktrees::directory_semantic_search_report(
+        client,
+        repo_id,
+        query_embedding,
+        limit,
+        false,
+    )
+    .await?
+    .0
+    .into_iter()
+    .map(|(hit, _)| hit)
+    .collect())
 }
 
 pub async fn hybrid_search(
@@ -170,23 +121,7 @@ pub async fn hybrid_search(
         return crate::worktrees::hybrid_search(client, &target, query_embedding, query, limit)
             .await;
     }
-    let guard = crate::maintenance::read(client, repo_id).await?;
-    let hidden: Vec<_> = crate::maintenance::legacy_hidden_paths(&guard, repo_id)
-        .await?
-        .into_iter()
-        .collect();
-    let candidates = (limit * 10).min(MAX_LIMIT);
-    let semantic = semantic_search_unlocked(
-        guard.client(),
-        query_embedding,
-        repo_id,
-        candidates,
-        &hidden,
-    )
-    .await?;
-    let fulltext =
-        fulltext_search_unlocked(guard.client(), query, repo_id, candidates, &hidden).await?;
-    Ok(rrf_merge(semantic, fulltext, limit as usize))
+    crate::worktrees::directory_hybrid_search(client, repo_id, query_embedding, query, limit).await
 }
 
 /// Reciprocal Rank Fusion merge of two ranked result lists.

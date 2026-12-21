@@ -98,12 +98,31 @@ locator hybrid = I.SearchInput.location
 locator structural = I.StructuralInput.location
 locator notes = λ pair → I.FamilyTarget.location (proj₁ pair)
 
+-- Select the guarantee from the caller's input before choosing a plan.
+import Data.Unit
+CodeOptions : ∀ m → Input m → ℕ → Set
+CodeOptions words q n = n ≡ I.codeLimit q
+CodeOptions exact q n = (n ≡ I.codeLimit q) × (I.exactRequested q ≡ true)
+CodeOptions approximate q n = (n ≡ I.codeLimit q) × (I.exactRequested q ≡ false)
+CodeOptions hybrid q n = n ≡ I.codeLimit q
+CodeOptions structural q n = Data.Unit.⊤
+CodeOptions notes q n = Data.Unit.⊤
+
+cannotDowngrade : ∀ q n k → CodeOptions exact q n → CodeOptions approximate q k → ⊥
+cannotDowngrade q n k (_ , precise) (_ , ordinary) =
+  unequal (Relation.Binary.PropositionalEquality.trans
+    (Relation.Binary.PropositionalEquality.sym precise) ordinary)
+  where
+  unequal : true ≢ false
+  unequal ()
+
 record Query : Set where
   field ticket : I.OperationId
         submitted : Time
         mode : Mode
         input : Input mode
         limit : ℕ
+        options : CodeOptions mode input limit
         positive : 0 < limit
         bounded : limit ≤ 1000
 
@@ -222,6 +241,12 @@ deliveryFor : Query → Maybe Revision → Delivery
 deliveryFor q nothing = indexing (Query.ticket q)
 deliveryFor q (just _) = results
 
+-- The verifier observes the two ranked input streams at the database
+-- boundary. They are internal evidence, never an extra MCP payload.
+record Streams : Set where
+  constructor collected
+  field semanticIds lexicalIds : List Hit
+
 record Reply : Set where
   field
     delivery : Delivery
@@ -229,6 +254,7 @@ record Reply : Set where
     checkout : Checkout
     report : Report
     hits : List Hit
+    streams : Streams
 
 record Work : Set where
   field parses embeddings publications duplicateWarnings : ℕ
@@ -438,30 +464,40 @@ Complete e h t c = (published (view h t c) ≡ just (revision e t c)) ×
 
 ## M3. A useful page
 
-Compute the independent ordered list for the selected revision, read policy
-and available artifacts. Word search uses normalized postings, structural
-search uses name-based candidates and notes use their effective scope.
-The hybrid reference must apply fusion, vendor weighting and file diversity
-before taking a page. For both vector modes
-the reference is the **same exhaustive** ranking. This measures agreement
-with the stored-vector search, not agreement with a human's intent.
+Fix the checkout, publication, visibility rules and ready artifacts at
+the read point. Independent rankings describe which identities may enter
+each branch and in what order. They are comparison data for the verifier.
+They do not require a reader to enumerate the corpus.
 
-Approximation can trade some recall for speed. It cannot manufacture a hit,
-reverse scores or suppress every match. Count each expected identity once
-against a duplicate-free reference. With ten expected matches and a contract
-of 90 percent, nine must appear. With only one match, even a smaller positive
-threshold requires that match. The example does not select a release target.
+An explicit exact search returns the requested prefix of all positive
+vector matches. Full-text, structural and note searches keep their own
+exact prefix rules. Ordinary semantic search can retrieve a smaller pool.
+Rank the candidates by their actual scores with the same identity tie
+break, then take the requested prefix. Missing a close neighbour affects
+measured quality. Inventing a hit, reversing order, repeating a hit, or
+returning no matches when a match exists violates the individual request.
+An empty candidate list may require a wider search to establish absence.
 
-Use the same lossless query identity for both vector modes and all page
-sizes. A handler cannot choose a smaller denominator by requesting a short
-page. Hybrid search combines one contribution per leg using zero-based
-reciprocal rank with offset 60. Multiplying vendor scores by 3/10 preserves
-access while favoring first-party code. Keep at most three hits from a file
-so one generated module cannot crowd out all alternatives. Resolve ties by
-first appearance in the vector list followed by the text list. Filtering
-after taking the requested page would unnecessarily leave holes. These
-are the default-policy obligations. The deployed hybrid search differs,
-as documented in the development guide.
+With ten expected hits, nine correct identities give 90% recall. Requiring
+95% on each such page would demand every identity. Instead the release
+workload measures recall across queries. The absolute rules still apply
+to every page, including during indexing and after reconnecting.
+
+Bind each candidate pool to the actual ranked identities read during
+the request. A verifier cannot choose a convenient subset after seeing
+the final page. The internal streams are evidence for verification and
+need not be retained with every saved result.
+
+Hybrid search can use a bounded pool on each leg. Keep a contribution
+from each leg in which a hit was actually retrieved. For example, a word
+match at position one can also occur at vector position 101. If the
+vector pool ends at 100, that contribution is absent. If the larger pool
+included it, discarding it before fusion would be incorrect. Use the
+observed candidate ranks, zero-based reciprocal rank with offset 60,
+vendor multiplier 3/10, first appearance in vector then text order for
+ties, and at most three hits per file. Apply the page limit last. The
+reference for relevance is independent human judgement. Exhaustive
+fusion is one legal strategy and need not win that comparison.
 
 ```agda
 data OrderedSubset : List Hit → List Hit → Set where
@@ -485,30 +521,22 @@ data Distinct : List Hit → Set where
   none : Distinct []
   fresh : ∀ {x xs} → contains x xs ≡ false → Distinct xs → Distinct (x ∷ xs)
 
-record Approx (l : Limits) (n : ℕ) (all actual : List Hit) : Set where
+record Approx (n : ℕ) (all actual candidatePool : List Hit) : Set where
   field
     uniqueReference : Distinct all
-    orderedHits : OrderedSubset actual all
-    bound : length actual ≤ n
-    recall : recallPercent l * length (take n all) ≤ 100 * matches (take n all) actual
+    candidates : OrderedSubset candidatePool all
+    page : actual ≡ take n candidatePool
+    hasCandidate : all ≢ [] → candidatePool ≢ []
 
-zeroMatches : ∀ xs → matches xs [] ≡ 0
-zeroMatches [] = refl
-zeroMatches (x ∷ xs) = zeroMatches xs
-
-useful : ∀ {l n all actual} → Approx l n all actual → 0 < n →
+useful : ∀ {n all actual candidates} → Approx n all actual candidates → 0 < n →
   all ≢ [] → actual ≢ []
-useful {all = []} _ _ nonempty _ = nonempty refl
-useful {l} {suc n} {x ∷ xs} a _ _ refl
-  with recallPercent l | recallPositive l | Approx.recall a
-... | suc p | _ | count rewrite zeroMatches (take n xs) = impossible count
+useful {suc n} {_} {_} {candidates} a _ present emptyPage
+  with candidates | Approx.page a | Approx.hasCandidate a present
+... | [] | _ | nonempty = nonempty refl
+... | _ ∷ _ | refl | _ = impossible emptyPage
   where
-  impossible : ∀ {k} → suc k ≤ 0 → ⊥
+  impossible : ∀ {x : Hit} {xs} → x ∷ xs ≢ []
   impossible ()
-
-Page : Mode → Limits → ℕ → List Hit → List Hit → Set
-Page approximate l n all actual = Approx l n all actual
-Page _ l n all actual = actual ≡ take n all
 
 usable : View → Item → Bool
 usable s i with item s i
@@ -596,32 +624,68 @@ fusedNonempty path tier vectors text present =
   start score [] p = p
   start score (x ∷ xs) _ = orderedNonempty score (x ∷ []) xs (λ ())
 
-ranking : Reference → Time → Query → Revision → (Item → Bool) → List Hit
-ranking e t q v mask with mode q
-... | exact = exhaustive e t (selected q) (terms q) v mask
-... | approximate = exhaustive e t (selected q) (terms q) v mask
-... | words = lexical e t (selected q) (terms q) v mask
-... | structural = structuralHits e t (selected q) (terms q) v mask
-... | notes = noteHits e t (selected q) (terms q) v mask
-... | hybrid = fusion (fileOf e) (vendor e t (selected q))
-  (exhaustive e t (selected q) (terms q) v mask)
-  (lexical e t (selected q) (terms q) v mask)
+record Ranking : Set where
+  constructor rankInputs
+  field
+    primary secondary : List Hit
+    pathOf : Hit → ℕ
+    discount : Hit → Bool
 
-expected : Reference → Trace → Reply → Query → Revision → List Hit
+record HybridPage (n : ℕ) (source : Ranking) (actual : List Hit) (observed : Streams) : Set where
+  open Ranking source
+  vectors = Streams.semanticIds observed
+  text = Streams.lexicalIds observed
+  field
+    semanticOrder : OrderedSubset vectors primary
+    lexicalOrder : OrderedSubset text secondary
+    semanticUnique : Distinct primary
+    lexicalUnique : Distinct secondary
+    semanticPresent : primary ≢ [] → vectors ≢ []
+    lexicalPresent : secondary ≢ [] → text ≢ []
+    combined : actual ≡ take n (fusion pathOf discount vectors text)
+
+pageRule : Mode → ℕ → Ranking → List Hit → Streams → Set
+pageRule approximate n source actual seen = Approx n (Ranking.primary source) actual (Streams.semanticIds seen)
+pageRule hybrid n source actual = HybridPage n source actual
+pageRule _ n source actual _ = actual ≡ take n (Ranking.primary source)
+
+Page : Mode → ℕ → Ranking → List Hit → Streams → Set
+Page m n source actual seen = Distinct actual × pageRule m n source actual seen
+
+-- Authorization precedes fusion and diversity. A fourth eligible hit from
+-- one file can become a winner if a candidate pool omits an earlier hit.
+pageUniverse : Mode → Ranking → List Hit
+pageUniverse hybrid source = Ranking.primary source ++ Ranking.secondary source
+pageUniverse _ source = Ranking.primary source
+
+ranking : Reference → Time → Query → Revision → (Item → Bool) → Ranking
+ranking e t q v mask = rankInputs (firstLeg (mode q)) (secondLeg (mode q))
+  (fileOf e) (vendor e t (selected q))
+  where
+  firstLeg : Mode → List Hit
+  firstLeg words = lexical e t (selected q) (terms q) v mask
+  firstLeg structural = structuralHits e t (selected q) (terms q) v mask
+  firstLeg notes = noteHits e t (selected q) (terms q) v mask
+  firstLeg _ = exhaustive e t (selected q) (terms q) v mask
+  secondLeg : Mode → List Hit
+  secondLeg hybrid = lexical e t (selected q) (terms q) v mask
+  secondLeg _ = []
+
+expected : Reference → Trace → Reply → Query → Revision → Ranking
 expected e h r q v = ranking e (readAt r) q v (usable (view h (readAt r) (selected q)))
 
 Retrieval : Limits → Reference → Trace → Set
 Retrieval l e h = ∀ t q r → arrives e h t q → Responded h t q r →
   ∀ v → published (view h (readAt r) (selected q)) ≡ just v →
-  Page (mode q) l (limit q) (expected e h r q v) (hits r)
+  Page (mode q) (limit q) (expected e h r q v) (hits r) (streams r)
 
 noEmptyApproximation : ∀ {l e h} → Retrieval l e h →
   ∀ t q r → arrives e h t q → Responded h t q r →
   ∀ v → published (view h (readAt r) (selected q)) ≡ just v →
-  mode q ≡ approximate → expected e h r q v ≢ [] → hits r ≢ []
+  mode q ≡ approximate → Ranking.primary (expected e h r q v) ≢ [] → hits r ≢ []
 noEmptyApproximation {l} {e} {h} law t q r issued answered v snapshot m =
   let result = law t q r issued answered v snapshot
-  in useful (subst (λ k → Page k l (limit q) (expected e h r q v) (hits r)) m result) (positive q)
+  in useful (proj₂ (subst (λ k → Page k (limit q) (expected e h r q v) (hits r) (streams r)) m result)) (positive q)
 ```
 
 ## M4. Changes must reach readers
@@ -939,7 +1003,7 @@ record Resumption (l : Limits) (e : Reference) (h : Trace) : Set where
       completed h (ticket q) ≡ just r →
       (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
       Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
-        Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
+        Page (mode q) (limit q) (expected e h r q w) (hits r) (streams r) ×
         (∀ x → x ∈ hits r → allowed e (readAt r) (selected q) w x ≡ true)
     preserve : ∀ t q a → arrives e h t q → Responded h t q a →
       delivery a ≡ indexing (ticket q) → ∀ u → returned a ≤ u → expired h u (ticket q) ≡ false →
@@ -953,7 +1017,7 @@ record Resumption (l : Limits) (e : Reference) (h : Trace) : Set where
         (delivery r ≡ results) ×
         (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
         Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
-          Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
+          Page (mode q) (limit q) (expected e h r q w) (hits r) (streams r) ×
           (∀ x → x ∈ hits r → allowed e (readAt r) (selected q) w x ≡ true)
 
 record Honest (e : Reference) (h : Trace) : Set where
@@ -986,7 +1050,7 @@ about a successful branch cannot discharge it.
 | --- | --- |
 | Connection, configuration, selection, registration | Resolve identity, eligibility, effective revisions and authorization from requests and observations. A saved but disabled family has no indexing obligation. |
 | Indexing, publication, artifacts | Derive each file, passage, posting, relationship and vector from source. Exhibit actual audit completion and coherent publication, including missed events. |
-| Retrieval, structure | Bind the locator, mode, query and limit. Compute exhaustive ranking, scope and source spans independently of the returned page. |
+| Retrieval, structure | Bind the locator, mode, query and limit. Check candidate origins against independent rankings, scope and source spans. Measure quality separately. |
 | Knowledge | Derive visibility from family and checkout scope. Reconstruct note changes from the durable request history and enforce replay without duplicate writes. |
 | Removal, cleanup | Revoke excluded paths immediately, preserve unrelated snapshots and account for work and memory until reclamation. |
 | Continuation, concurrency | Preserve request identity, first arrival time and durable progress across interruptions. Include time spent waiting for locks and workers. |

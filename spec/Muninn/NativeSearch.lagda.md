@@ -1,12 +1,12 @@
-# Native vector search in one database snapshot
+# Candidate retrieval in one database snapshot
 
-For a checkout, read only its published file versions after visibility
-filtering. For a directory, select its own non-hidden chunks. Read coverage,
-distances and winning rows from the same repeatable-read snapshot. If a
-writer replaces a vector under an existing chunk ID, the next snapshot sees
-the replacement even without a checkout publication. No process stores a
-second searchable inventory. Older clients still depend on revision triggers,
-so retain those migrations during coexistence.
+Resolve the checkout and exclude hidden file versions before admitting
+candidates. Apply the equivalent path filter in a directory. Bind coverage,
+candidate streams and winning rows to one repeatable read. A later snapshot
+sees a committed vector replacement even if the checkout ID stays the same.
+An implementation can use an index, or scan when few eligible rows remain.
+An index probe that returns only invisible hits cannot establish absence.
+Widen the search or fall back to an exact query in that snapshot.
 
 ```agda
 {-# OPTIONS --safe #-}
@@ -26,19 +26,14 @@ open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; con
 
 ## The same inventory must drive hybrid search
 
-A lexical hit at position one can also be a semantic hit at position
-101. With a ten-result page, stopping each input after 100 hits loses
-its second contribution. Rank the full positive vector list and full
-lexical list in the same snapshot. Apply the vendor factor before
-ordering and count at most three winners per path. On equal weights
-keep first occurrence in vector then text order. Only then take the page.
-Reading passage bodies for every candidate would waste memory. Reading
-only final bodies is safe when their IDs and scores have been fixed
-in that same snapshot.
-
-The query transfers ranked identities. Replacing a database stream with
-the same complete ordered list preserves every fused page. Truncation
-before fusion invalidates the equality in general.
+A lexical hit at position one might also occur at position 101 in the
+semantic reference. A search that retrieved 100 semantic candidates
+credits the lexical match alone. A search that retrieved 101 including
+that hit credits both legs. Neither may drop an observed contribution.
+Feed all retrieved identities to the same fusion rule, discount vendor
+code, impose the per-file cap and only then paginate. The proof below
+shows that dropping the score columns while preserving stream order
+preserves the final fused page for any candidate count.
 
 ```agda
 ids : List (P.Hit × Float) → List P.Hit
@@ -58,12 +53,11 @@ hybridPage path vendor text n rows =
 
 ## Why approximate requests can also use the exhaustive page
 
-Use pgvector cosine distance for every eligible usable row, including
-when the caller permits approximation. An approximate index can stop
-before discovering a visible match in a heavily filtered checkout. The
-exhaustive prefix gives full recall without a second search. Return the
-requested mode and the actual number examined. Only positive scores
-participate. Equal scores use ascending chunk identity.
+A small visible set may be cheaper to scan. The resulting exact prefix
+is a legal approximate answer and matches every reference identity.
+This construction supplies one permitted strategy. The candidate
+contract in [Purpose](Purpose.lagda.md) also admits strict subsets.
+The count examined need not equal the number of usable embeddings.
 
 ```agda
 omit : ∀ xs → P.OrderedSubset [] xs
@@ -104,10 +98,68 @@ recall : ∀ l xs → P.Limits.recallPercent l * length xs ≤ 100 * P.matches x
 recall l xs rewrite allMatch xs xs (identical xs) =
   *-monoˡ-≤ (length xs) (P.Limits.recallBounded l)
 
-approximate : ∀ l n xs → P.Distinct xs → P.Approx l n xs (take n xs)
-approximate l n xs unique = record
-  { uniqueReference = unique ; orderedHits = prefix n xs
-  ; bound = size n xs ; recall = recall l (take n xs) }
+approximate : ∀ n xs → P.Distinct xs → P.Approx n xs (take n xs) xs
+approximate n xs unique = record
+  { uniqueReference = unique ; candidates = identical xs
+  ; page = refl ; hasCandidate = λ present → present }
+
+-- Any measured, nonempty ordered subset can be paged directly.
+fromPool : ∀ n xs ys → P.Distinct xs → P.OrderedSubset ys xs →
+  (xs ≢ [] → ys ≢ []) → P.Approx n xs (take n ys) ys
+fromPool n xs ys unique subset visible = record
+  { uniqueReference = unique ; candidates = subset
+  ; page = refl ; hasCandidate = visible }
+```
+
+## Proving that a smaller pool really is permitted
+
+A statement that a pool may be smaller would be misleading if some other
+field forced all the missing identities back in. Construct the complete
+page certificate from any ordered candidate subset that preserves presence.
+The identity and prefix lemmas prove that selection cannot introduce a
+duplicate. The last construction works for every nonempty suffix of a
+distinct reference. Even omitting earlier hits can satisfy the individual
+page contract. It can still cost enough recall to reject the workload.
+
+```agda
+absentSubset : ∀ x {ys xs} → P.OrderedSubset ys xs →
+  P.contains x xs ≡ false → P.contains x ys ≡ false
+absentSubset x P.empty p = refl
+absentSubset x (P.keep {x = y} sub) p with x ≟ y
+... | yes _ = p
+... | no _ = absentSubset x sub p
+absentSubset x (P.skip {x = y} sub) p with x ≟ y
+... | yes _ = Data.Empty.⊥-elim (impossible p)
+  where
+  impossible : true ≢ false
+  impossible ()
+... | no _ = absentSubset x sub p
+
+distinctSubset : ∀ {ys xs} → P.OrderedSubset ys xs → P.Distinct xs → P.Distinct ys
+distinctSubset P.empty P.none = P.none
+distinctSubset (P.keep {x = x} sub) (P.fresh unseen rest) =
+  P.fresh (absentSubset x sub unseen) (distinctSubset sub rest)
+distinctSubset (P.skip sub) (P.fresh _ rest) = distinctSubset sub rest
+
+candidatePage : ∀ n ref ys → P.Distinct (P.Ranking.primary ref) →
+  P.OrderedSubset ys (P.Ranking.primary ref) →
+  (P.Ranking.primary ref ≢ [] → ys ≢ []) →
+  P.Page P.approximate n ref (take n ys) (P.collected ys [])
+candidatePage n ref ys unique subset present =
+  distinctSubset (prefix n ys) (distinctSubset subset unique) ,
+  fromPool n _ ys unique subset present
+
+open import Data.List using (_++_)
+suffix : ∀ xs ys → P.OrderedSubset ys (xs ++ ys)
+suffix [] ys = identical ys
+suffix (_ ∷ xs) ys = P.skip (suffix xs ys)
+
+omissionAllowed : ∀ n xs ys path tier → ys ≢ [] → P.Distinct (xs ++ ys) →
+  P.Page P.approximate n (P.rankInputs (xs ++ ys) [] path tier)
+    (take n ys) (P.collected ys [])
+omissionAllowed n xs ys path tier present unique =
+  candidatePage n (P.rankInputs (xs ++ ys) [] path tier) ys unique
+    (suffix xs ys) (λ _ → present)
 ```
 
 ## What can be reused between searches?

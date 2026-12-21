@@ -164,6 +164,8 @@ def migrations(overrides=None):
             'after insert or update or delete or truncate on ' + table +
             ' for each statement execute function mark_vector_change()'
             for table in ('chunks', 'checkout_file_versions')],
+        'repo/vector_coverage.sql': [
+            "create index chunks_unusable_idx on chunks (file_version) where (embedding_state = 'embedded' and embedding is not null and public.vector_norm(embedding) > 0) is not true"],
         'repo/vector_generation.sql': ['new.vector_generation := gen_random_uuid()',
             'before insert or update on chunks for each row execute function assign_vector_generation()'],
     }
