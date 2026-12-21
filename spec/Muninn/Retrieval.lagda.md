@@ -50,7 +50,7 @@ module Family (family checkout pointer : ℕ) (world : O.World)
   (decodeConsistent : ∀ key text → Content.Consistent
     (Corpus.candidate (O.family family) profile decode key text) world)
   (query : String) (limit : ℕ) (pageCap : limit ≤ 1000) (exact : Bool)
-  (english : Text.Engine) (limits : P.Limits) (positiveLimit : 0 < limit)
+  (english : Text.Engine) (positiveLimit : 0 < limit)
   (identify : T.FilePath → ℕ → P.Hit)
   (injective : ∀ a b x y → identify a x ≡ identify b y → a ≡ b × x ≡ y) where
   module Source = Corpus.Family family checkout pointer world policy viewsValid filesValid profile decode decodeConsistent
@@ -110,14 +110,14 @@ embedding profile. Coverage accounts for the selected inventory, including
 chunks that are pending. Only usable vectors contribute semantic candidates,
 and each evaluated candidate needs a valid positive cosine score.
 
-Approximate search may rank a smaller candidate pool. Exact search must
-compare every eligible semantic candidate and cannot omit a nearer match
-or leave a partly filled page when eligible matches remain. Both modes
-respect the page limit of 1,000 results. A smaller pool can save work,
-but an empty pool used to satisfy every ordering condition. Compare its
-page with the exhaustive ranking under a fixed positive recall target.
-Use a lossless identity for each path and chunk pair so equal chunks in
-two files cannot inflate recall. Exact lookup remains a safe fallback.
+The verifier constructs the exhaustive comparison universe from the
+independent scan. This is a mathematical reference, not a request to
+compute every distance on the serving path. Only exact search owes a
+global top page. Ordinary semantic search owes the top page of its
+actual ranked candidates. For example, if 50 out of 100,000 usable
+vectors enter the pool, rank those 50 and report coverage against all
+100,000. The release check measures the identities missed at depth ten.
+Use lossless path and chunk identities throughout.
 
 ```agda
   module Semantic (db : Numeric.PgVector) (input : QueryVector) (inventory : Source.Inventory) where
@@ -150,11 +150,13 @@ two files cannot inflate recall. Exact lookup remains a safe fallback.
             topInPool : Selection.Top limit pool results
             exactTop : exact ≡ true → Selection.Top limit (Universe.items universe) results
             coverageSummary : Source.Summary inventory
-            quality : exact ≡ false → P.Approx limits limit (exhaustive universe) (map identity results)
+            distinct : P.Distinct (map identity results)
+            observedPool : exact ≡ false → P.Approx limit (exhaustive universe)
+              (map identity results) (map identity (Selection.ordered pool))
     approximateUseful : ∀ universe (r : Response universe) → exact ≡ false →
       exhaustive universe ≢ [] → Response.results r ≢ []
     approximateUseful u r mode matches empty =
-      P.useful (Response.quality r mode) positiveLimit matches
+      P.useful (Response.observedPool r mode) positiveLimit matches
         (cong (map identity) empty)
     bounded : ∀ universe (response : Response universe) → length (Response.results response) ≤ 1000
     bounded universe response = ≤-trans (Selection.Top.bounded (Response.topInPool response)) pageCap

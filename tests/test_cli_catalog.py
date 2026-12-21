@@ -21,7 +21,7 @@ class CatalogCheck(unittest.TestCase):
             'crates/cli/src/main.rs', 'crates/cli/src/tui/mod.rs',
             'crates/cli/src/tui/global.rs', 'crates/cli/src/tui/model.rs', 'crates/cli/src/tui/backend.rs')}
         cls.catalog = (ROOT / 'spec/Muninn/Catalog.agda').read_text()
-        cls.inputs = (ROOT / 'spec/Muninn/CatalogInputs.agda').read_text()
+        cls.inputs = (ROOT / 'spec/Muninn/CatalogInputs.lagda.md').read_text()
         cls.inventory = (ROOT / 'spec/Muninn/CatalogSources.lagda.md').read_text()
 
     def validate(self, manifest=None, sources=None):

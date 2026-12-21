@@ -349,6 +349,7 @@ mod migration_tests {
                     "repo-structural-analysis-revision",
                     "repo-vector-revision",
                     "repo-vector-generation",
+                    "repo-vector-coverage",
                 ],
             ),
         ] {

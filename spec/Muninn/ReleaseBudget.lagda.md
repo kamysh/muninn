@@ -17,8 +17,9 @@ warm requests in each load class across six modes. Repeat independent
 deltas as needed. Count calls from all repetitions, including those made
 while coverage is partial. A request on the linked checkout can compete
 with repair on the base checkout. Classify load across the whole group. Exercise rare definitions,
-an absent name, scope collisions and a lost rename event. Exact search
-provides the comparison for approximate recall. Every accepted request enters the ledger. Report timely removals separately. Each other admission
+an absent name, scope collisions and a lost rename event. For each ordinary semantic request, use the independent exhaustive
+ranking at the same read snapshot. Comparing with a later exact request
+during recovery could count newly repaired vectors as misses. Every accepted request enters the ledger. Report timely removals separately. Each other admission
 counts, including a timeout. Keep the offered, accepted and busy counts
 separate. Do not remove the slowest requests before computing percentiles.
 
@@ -32,8 +33,21 @@ leaves room for four requests at once. This is an admission limit, not a
 claim that all warm calls take 500 ms. Under competing work keep the same
 hard ceiling. The watcher should settle within 64 MiB after 60 seconds of
 quiet. Allow 512 MiB during incremental work and 640 MiB during a full build.
-Record a 95 percent minimum recall on each approximate page. With fewer than
-20 hits, losing one already violates the target.
+Require at least 95% mean recall@10 across nonempty semantic references.
+Require a separate independently judged hybrid success@10 report. Both
+include the [quality breakdown](SearchQuality.lagda.md) across family
+size and filter selectivity and overlapping client requests. Run extra
+families if the two linked checkouts do not exercise all four groups.
+The two specified baseline checkouts remain mandatory.
+
+The verifier records the ranked candidate streams before paging, the
+independent visible inventory, read revision and report. It must never
+assert that examined and usable counts agree for approximate queries.
+For a request with 100,000 usable rows and 50 candidates, the denominator
+for recall is the exact top ten, and the coverage denominator remains
+the full eligible inventory. A later exact call is only a cross-check.
+The existing Python diagnostic still checks exhaustive enumeration and
+individual pages. It cannot certify this revised release contract.
 
 A five-minute audit is discovery time. Budget another minute for publication
 and a separate sustained rate of five validated passages per second for a
@@ -47,6 +61,7 @@ retries. If a 1,000-passage repair takes 201 seconds, it fails this target.
 module Muninn.ReleaseBudget where
 
 import Muninn.Purpose as P
+import Muninn.SearchQuality as Quality
 open import Data.Nat using (ℕ; _*_; _≤_; _≤?_; _+_; _<_; suc)
 open import Data.Nat.Properties using (≤-trans; *-monoʳ-≤; *-comm; *-assoc)
 open import Data.Unit using (tt)
@@ -295,11 +310,12 @@ as well as percentiles. A single late commit fails qualification even
 if all other requests finish immediately.
 
 ```agda
-record Qualification (l : P.Limits) (e : P.Reference) (h : P.Trace) : Set where
+record Qualification (study : Quality.Plan) (l : P.Limits) (e : P.Reference) (h : P.Trace) : Set where
   field
     fixed : l ≡ limits 1000
     capacity : P.Reference.pool e ≡ pool
     samples : Measurements e h
+    retrievalQuality : Quality.Qualified study l e h
     coldStart : Σ ℕ λ t → Σ P.Query λ q →
       P.arrives e h t q × (P.Reference.temperature e t q ≡ P.first)
     costs : Resources l e h
@@ -335,9 +351,29 @@ record Qualification (l : P.Limits) (e : P.Reference) (h : P.Trace) : Set where
     ...   | packet , refl = _ , receipt , Service.Packet.accepted packet ,
       Service.Packet.sent packet , Check.timed t q _ receipt (deadlines t q issued)
 
-missDisqualifies : ∀ {l e h} t q → P.arrives e h t q →
+missDisqualifies : ∀ {study l e h} t q → P.arrives e h t q →
   Admission.Check.outcome e h l t q ≡ Admission.Check.missedBudget →
-  Qualification l e h → ⊥
-missDisqualifies {l} {e} {h} t q issued miss qualified =
+  Qualification study l e h → ⊥
+missDisqualifies {study} {l} {e} {h} t q issued miss qualified =
   Admission.Check.rejected e h l t q miss (Qualification.deadlines qualified t q issued)
+```
+
+## What a passing release guarantees about recall
+
+A benchmark author cannot choose a lower target by passing different
+limits. Every qualified run contains at least one scored query and
+reaches the fixed 95% mean. The inequality keeps the exact 2,520 units
+of credit per query, so rounding the displayed percentage cannot turn
+a miss into a pass.
+
+```agda
+releaseRecall : ∀ {study l e h} (run : Qualification study l e h) →
+  let report = Quality.Qualified.recall (Qualification.retrievalQuality run)
+      score = Quality.Report.overall report
+  in (0 < Quality.Tally.scored score) ×
+     (95 * (2520 * Quality.Tally.scored score) ≤ 100 * Quality.Tally.units score)
+releaseRecall run =
+  subst (λ target → Quality.Pass target (Quality.Report.overall
+    (Quality.Qualified.recall (Qualification.retrievalQuality run))))
+    (Qualification.fixed run) (Quality.Qualified.meetsTarget (Qualification.retrievalQuality run))
 ```

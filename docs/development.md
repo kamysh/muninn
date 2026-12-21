@@ -128,9 +128,27 @@ Text and vector queries rank versions referenced by the selected checkout.
 Hybrid search ranks both modalities against one snapshot before RRF. Semantic
 search reports vector coverage and candidate count. Set `exact: true` to
 rank all usable vectors in the selected checkout or directory. The
-default mode permits approximation and currently returns the same exhaustive
-page. Both use pgvector cosine distance. An HNSW candidate cutoff before
-checkout filtering could exclude all visible matches.
+default permits approximate retrieval. Both use native pgvector cosine
+distance. PostgreSQL filters visibility before the candidate limit and
+orders the resulting pool by similarity and UUID. A short positive pool
+triggers an exhaustive retry inside the same repeatable-read snapshot.
+
+A bounded probe checks whether more than 12,000 chunks are visible.
+Small views use one exact pass for scores and coverage. Larger views can
+use the existing HNSW index with strict iterative scanning and a search
+width of 800. These choices reflect the measured cost of filtering a
+large graph for a small checkout. Re-evaluate them on other workloads.
+The candidate pool for semantic search holds at least 100 slots or the
+page size if larger. Hybrid search uses ten times the page size, bounded
+to 100–1,000 per leg. It fuses all retrieved ranks, discounts vendor code
+and returns at most three hits per file. A candidate count describes the
+selected pool, not internal graph visits or the number of usable vectors.
+
+The coverage migration scans each family's chunks once and builds a
+partial B-tree on file version for unusable embeddings. PostgreSQL checks
+the predicate on writes. Counts include pending, absent and zero-norm
+vectors in the missing total even when a row is marked embedded. Provision
+for the index build and its write lock when upgrading a large family.
 
 File watching and fallback Git discovery find edits, newly linked checkouts and
 worktree removal. A first search of a new linked checkout in an already indexed,
@@ -280,6 +298,45 @@ observed repair interval. Group memory uses sampled proportional resident
 size and the raw log includes RSS and high-water marks. Samples can miss
 brief peaks. This is a performance check only. It does not establish the
 hardware conditions, exhaustive ranking correctness or runtime refinement.
+
+### Checking search quality
+
+See the [isolated retrieval measurements](search-replay.md) for the indexed
+comparison, quality breakdown and remaining exact-search latency gap.
+
+The generated fixture writes `stationary-quality.json`. It compares each
+stable page with its exact reference, including short pages, and reports
+empty references separately. The gate is 95% mean recall@10 over nonempty
+references. Hybrid success@10 uses the declarations generated for each
+known query. The stationary fixture alone cannot qualify a release.
+
+For a frozen local PostgreSQL copy with the same 512-dimensional Potion
+profile, use the optional read-only replay. It needs a private Unix socket
+and the `postgres` database and role. Load the family schema's chunks,
+checkouts, checkout file versions and indexes. Use a different family
+and prompt file for each required group. Supply a cached model. Each
+line of the prompt file is a query, optionally followed by a tab and
+space-separated relevant chunk UUIDs judged before retrieval. Keep the
+input private. The ordinary test fixture does not supply a user snapshot.
+
+```sh
+HF_HUB_OFFLINE=1 REPLAY_SOCKET="$socket_dir" REPLAY_FAMILY="$family_uuid" \
+  REPLAY_PROMPTS="$prompts" cargo test --locked --offline -p muninn-core \
+  --lib replay_snapshot -- --ignored --nocapture
+```
+
+The replay selects the active indexed checkout with the most file versions.
+Set `REPLAY_NARROW=1` to retain only versions whose MD5 digest starts
+with zero. Sample columns give the zero-based query number, total visible
+chunks, usable vectors, candidates, approximate, hybrid and exact times
+in microseconds, semantic matches, reference length and hybrid length.
+The final lines report hybrid successes and judged count, then semantic
+credit in units of 1/2520 and scored count. Sum credits and denominators
+before applying the threshold. The times cover retrieval and hydration.
+They exclude model startup, admission, embedding and MCP transport.
+Run separate clients together to measure overlap. Preserve their begin
+and end times and the group reports. A release also requires the workload
+and timing evidence described in [SearchQuality](../spec/Muninn/SearchQuality.lagda.md).
 
 ### Current limitations
 

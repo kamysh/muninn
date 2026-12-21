@@ -123,6 +123,7 @@ import Muninn.RegistryProof
 import Muninn.ReferenceSearch
 import Muninn.Capacity
 import Muninn.SearchContinuation
+import Muninn.SearchQuality
 import Muninn.ReleaseBudget
 import Data.Nat
 import Muninn.CLIInterrupt
@@ -327,10 +328,10 @@ module LocalRelease (facts : Muninn.ReferenceSearch.Evidence)
       P.Purpose (B.limits backlog) R.reference (D.trace path)
     guarantee = Verified.allEight
 
-    qualify : ∀ path → D.Raw path →
-      B.Qualification (B.limits backlog) R.reference (D.trace path) →
-      (∀ mode → P.Witness R.reference (D.trace path) mode) → D.Release (B.limits backlog)
-    qualify path raw score demos = record
+    qualify : ∀ (study : Muninn.SearchQuality.Plan) path → D.Raw path →
+      B.Qualification study (B.limits backlog) R.reference (D.trace path) →
+      (∀ mode → P.Witness R.reference (D.trace path) mode) → D.Release study (B.limits backlog)
+    qualify study path raw score demos = record
       { accepted = Verified.certificate ; path = path ; raw = raw
       ; measured = score ; demonstrates = demos }
 ```

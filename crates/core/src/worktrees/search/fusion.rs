@@ -1,6 +1,6 @@
 //! Purpose.fusion. The first occurrence in vectors ++ words breaks ties.
 use super::*;
-use futures::TryStreamExt;
+
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -67,54 +67,24 @@ fn diverse(sorted: &[(Hit, String)], limit: usize) -> Vec<Hit> {
         .collect()
 }
 
-async fn scan(
-    tx: &Transaction<'_>,
-    target: &Target,
-    q: &[f32],
-    hidden: &[Uuid],
-) -> Result<Vec<Uuid>> {
-    let s = schema(target.family);
-    // All positive vector ranks contribute to fusion, even beyond the page.
-    let sql = format!(
-        "WITH {}, scored AS (
-            SELECT id,1::float8 - (embedding <=> $3) AS cosine FROM {s}.chunks
-            WHERE file_version=ANY((SELECT versions FROM eligible)::uuid[])
-              AND embedding_state='embedded' AND embedding IS NOT NULL AND vector_norm(embedding)>0
-        )
-        SELECT id,cosine FROM scored WHERE cosine>0 ORDER BY cosine DESC,id",
-        common(&s, "$2")
-    );
-    let vector = Vector::from(q.to_vec());
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] =
-        [&target.checkout, &hidden, &vector];
-    let stream = tx.query_raw(&sql, params).await?;
-    tokio::pin!(stream);
-    let mut ids = Vec::new();
-    while let Some(row) = stream.try_next().await? {
-        ensure!(
-            row.try_get::<_, f64>("cosine")? <= 1.,
-            "invalid pgvector cosine distance"
-        );
-        ids.push(row.try_get("id")?);
-    }
-    Ok(ids)
-}
-
 pub(super) async fn page(
     tx: &Transaction<'_>,
     target: &Target,
     q: &[f32],
     query: &str,
     limit: usize,
-    hidden: &[Uuid],
+    scope: &SemanticScope<'_>,
 ) -> Result<Vec<SearchResult>> {
     ensure!(crate::embeddings::usable_vector(q), "invalid query vector");
     let s = schema(target.family);
-    let vectors = scan(tx, target, q, hidden).await?;
-    let sql=format!("WITH {} SELECT c.id FROM {s}.chunks c WHERE c.file_version=ANY((SELECT versions FROM eligible)::uuid[])
-       AND ts_vector @@ plainto_tsquery('english',$2) ORDER BY ts_rank(ts_vector,plainto_tsquery('english',$2)) DESC,c.id",common(&s,"$3"));
+    let depth = (limit as i64 * 10).clamp(100, MAX_LIMIT);
+    let vectors = vector_candidates(tx, target, q, depth, false, scope)
+        .await?
+        .ids;
+    let sql=format!("WITH {} SELECT c.id FROM {s}.chunks c WHERE {}
+       AND ts_vector @@ plainto_tsquery('english',$2) ORDER BY ts_rank(ts_vector,plainto_tsquery('english',$2)) DESC,c.id LIMIT $4",scope.inventory(&s,"$3"),scope.predicate());
     let words = tx
-        .query(&sql, &[&target.checkout, &query, &hidden])
+        .query(&sql, &[&target.checkout, &query, scope.hidden(), &depth])
         .await?
         .into_iter()
         .map(|r| r.get(0))
@@ -153,10 +123,7 @@ pub(super) async fn page(
         .iter()
         .map(|h| (h.num as f64 / h.den as f64) as f32)
         .collect();
-    let found=tx.query(&format!("SELECT c.id,c.file_path,c.start_line,c.end_line,c.content,c.tier,c.embedding_state,p.score
-       FROM unnest($1::uuid[],$2::real[]) WITH ORDINALITY p(id,score,n) JOIN {s}.chunks c ON c.id=p.id ORDER BY p.n"), &[&ids,&scores]).await?;
-    ensure!(found.len() == ids.len(), "missing hybrid result");
-    rows(target, found)
+    hydrate(tx, target, &ids, &scores).await
 }
 
 #[cfg(test)]

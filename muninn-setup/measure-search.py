@@ -10,6 +10,7 @@ import shutil
 import re
 import tempfile
 from pathlib import Path
+from search_quality import Quality
 
 cfg = json.loads(Path(os.environ["MUNINN_PERSISTENCE_TEST_CONFIG"]).read_text())
 if not __debug__:
@@ -331,22 +332,28 @@ modes = ["words", "exact", "approximate", "hybrid", "structural", "notes"]
 
 
 def sweep(count):
+    quality = Quality()
     for path in (main, linked):
         for i in range(count):
             for mode in modes:
                 _, d = query(mode, path, i)
+                if mode == "hybrid":
+                    quality.hybrid(i, d["results"], files)
                 if mode in ("exact", "approximate"):
-                    assert d["coverage"]["candidate_count"] == d["coverage"]["usable"]
-                    if stage == "serving":
-                        assert (
-                            d["coverage"]["complete"]
-                            and d["coverage"]["total"] == files * 10
-                        )
-                        hits = {(v["file_path"], v["start_line"]) for v in d["results"]}
-                        if mode == "exact":
-                            reference = hits
-                        elif reference:
-                            assert 100 * len(hits & reference) >= 95 * len(reference)
+                    coverage = d["coverage"]
+                    assert coverage["complete"] and coverage["total"] == files * 10
+                    assert coverage["exact"] == (mode == "exact")
+                    assert len(d["results"]) <= coverage["candidate_count"] <= coverage["usable"]
+                    hits = [(v["file_path"], v["start_line"]) for v in d["results"]]
+                    if mode == "exact":
+                        assert coverage["candidate_count"] == coverage["usable"]
+                        reference = hits
+                    else:
+                        quality.semantic(reference, hits)
+    report = quality.report()
+    (out / "stationary-quality.json").write_text(json.dumps(report, indent=2))
+    if not report["recall_pass"]:
+        raise ValueError("stationary mean recall@10 below 95% or unmeasured", report)
 
 
 try:

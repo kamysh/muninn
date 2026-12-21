@@ -237,7 +237,9 @@ Exceptional coordination follows the
 postings and vector associations, the stored binary32 representation and
 pgvector cosine distance with binary64 score conversion. Stored vector payloads stay uninterpreted; the adapter
 supplies the typed decode with a consistency obligation. Exact mode requires
-global completeness; approximate mode reports its weaker candidate guarantee.
+global completeness. Approximate semantic and hybrid searches can use
+smaller observed candidate pools. [Workload quality](Muninn/SearchQuality.lagda.md)
+checks mean semantic recall and separately reports judged hybrid success.
 All responses preserve numerical and page bounds and expose actual semantic
 coverage. Source-provider and final dispatch correspondence remain the
 existing series obligations.

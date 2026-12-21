@@ -14,7 +14,12 @@ class RouteTests(unittest.TestCase):
 
     def test_mutations(self):
         cases = [
-            ('fusion', 'core/src/worktrees/search/fusion.rs', 'ORDER BY cosine DESC,id', 'ORDER BY cosine DESC,id LIMIT 100'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'bad.id IS NULL', 'bad.id IS NOT NULL'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'c.id=bad.id', 'c.id<>bad.id'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'ORDER BY cosine DESC,id', 'ORDER BY cosine ASC,id'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'ORDER BY embedding <=> $2 LIMIT $5', 'ORDER BY id LIMIT $5'),
+            ('checkoutSearch', 'core/src/worktrees/search.rs', 'if !exact', 'if exact'),
+            ('fusion', 'core/src/worktrees/search/fusion.rs', 'vector_candidates(', 'unfiltered('),
             ('fusion', 'core/src/worktrees/search/fusion.rs', 'tier == 2', 'tier == 1'),
             ('fusion', 'core/src/worktrees/search/fusion.rs', '*count <= 3', '*count <= 4'),
             ('fusion', 'core/src/worktrees/search/fusion.rs', 'h.den + rank', '1 + rank'),

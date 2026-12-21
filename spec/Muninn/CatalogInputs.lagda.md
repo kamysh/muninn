@@ -1,3 +1,12 @@
+# Inputs retained by the operation catalog
+
+Each operation has a typed payload. The catalog carries the request
+through admission and recovery. The state machine checks its meaning
+against the selected family, checkout and policy revision. For example,
+a policy update must preserve the revision it read even if a competing
+writer commits before the update is retried.
+
+```agda
 {-# OPTIONS --safe #-}
 -- Structural request types. Admission proves semantic validity separately;
 -- no transport can substitute a different input type for the same intent.
@@ -6,7 +15,7 @@ module Muninn.CatalogInputs where
 open import Data.Nat using (ℕ)
 open import Data.String using (String)
 open import Data.List using (List)
-open import Data.Maybe using (Maybe)
+open import Data.Maybe using (Maybe; just; nothing)
 open import Data.Bool using (Bool; true; false)
 open import Data.Product using (_×_)
 open import Data.Unit using (⊤)
@@ -61,11 +70,36 @@ record GlobalSettings : Set where
 data SearchMode : Set where
   fulltext semantic hybrid : SearchMode
 
--- Search content is opaque here; the state machine only needs its location
--- and must retain the request when work continues.
+```
+
+## Keep the original search options
+
+Two semantic searches for the same text in the same checkout can make
+different promises. If the first requests exact results and the second
+omits the flag, a retry must still distinguish them. Store the options
+with the request. A missing exact flag permits approximation. An explicit
+true requires the exhaustive page even if the default later changes.
+Omitting a code search limit selects ten. A supplied zero stays zero so
+that admission rejects it instead of converting it to the default.
+The [query binding](Purpose.lagda.md) connects the normalized options
+to the result obligations for each mode.
+
+```agda
 record SearchInput : Set where
   field location : Locator
         request : String
+        exactOption : Maybe Bool
+        requestedLimit : Maybe ℕ
+
+exactRequested : SearchInput → Bool
+exactRequested query with SearchInput.exactOption query
+... | just value = value
+... | nothing = false
+
+codeLimit : SearchInput → ℕ
+codeLimit query with SearchInput.requestedLimit query
+... | just n = n
+... | nothing = 10
 
 record StructuralInput : Set where
   field location : Locator
@@ -216,3 +250,4 @@ record UiInput : Set where
         action : UiAction
         selection : ℕ
         text : String
+```

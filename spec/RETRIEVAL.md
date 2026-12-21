@@ -79,15 +79,28 @@ duplicate identities. Exactness refers to stored coordinates and the stated
 score calculation; it does not restore precision lost before storage or
 guarantee that embedding meaning agrees with a person's intent.
 
-Approximate mode may inspect a subset and can miss nearer matches. Its pool
-must still consist of actual eligible matching vectors, with the same exact
-score calculation, deterministic ordering, uniqueness and page bound within
-that pool. Coverage remains a statement about the whole eligible inventory,
-not just the approximate pool. A positive recall percentage must be set in the independent workload
-contract. Compare the actual returned identities with the complete exact
-page, using one identity per path and chunk. Fewer candidates than the
-requested limit reduce the denominator. A nonempty exact page rules out an
-empty approximate answer. See [the application contract](Muninn/Purpose.lagda.md).
+An omitted or false `exact` flag permits approximate semantic search.
+The [saved input](Muninn/CatalogInputs.lagda.md) also fixes the page limit,
+which defaults to ten. An approximate page is the prefix of its observed
+candidate stream. Every candidate must be eligible and ordered by the
+same score and tie rules as exact search. If there are matches, an empty
+pool requires further work. An exhaustive plan remains valid.
+
+Coverage concerns the entire visible inventory. The number of examined
+candidates may be smaller than the number of usable vectors. They measure
+different things. Never divide recall by the size of the returned page.
+
+[Workload quality](Muninn/SearchQuality.lagda.md) gives each nonempty
+semantic reference the same weight. The release threshold is 95% mean
+recall@10. Compute the exact top ten at the same read snapshot. A short
+reference reduces the denominator for that query. A short answer does
+not. Measure hybrid success@10 against independent judgments and publish
+both breakdowns by repository size and filter selectivity.
+
+Hybrid search combines ranked vector and lexical candidate streams. The
+two streams can be shorter than their complete rankings. Keep every
+retrieved contribution, apply the vendor discount and file cap, and
+then take the requested page. See [the application contract](Muninn/Purpose.lagda.md).
 
 `RetrievalSelection` supplies executable ordering and page construction, with
 general membership and size laws. A successful response additionally requires

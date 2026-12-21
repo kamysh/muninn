@@ -267,7 +267,11 @@ economy m = record
 
 The independent ranking is formed from the actual pinned availability mask.
 An exact page takes the requested prefix. Approximation can use a different
-page only with measured recall and order evidence. An unpublished checkout
+pool. A miss counts against the release workload. Every returned hit
+must come from a visible input. The proofs below trace a hybrid winner
+back through diversity, deduplication, sorting and its candidate leg.
+For example, vendor weighting may move a lexical hit ahead of a vector
+hit but cannot introduce a third source. An unpublished checkout
 can provide guidance but cannot provide hits. A report is computed from the
 read point, including the negative case. A Boolean supplied by a client or
 stored in an old status row is insufficient.
@@ -285,13 +289,68 @@ fromPrefix : ∀ {x : Hit} {xs} n → x ∈ take n xs → x ∈ xs
 fromPrefix {xs = x ∷ xs} (suc n) (here same) = here same
 fromPrefix {xs = x ∷ xs} (suc n) (there found) = there (fromPrefix n found)
 
-selectedHit : ∀ {l n all xs x} m → Page m l n all xs → x ∈ xs → x ∈ all
-selectedHit {n = n} words refl p = fromPrefix n p
-selectedHit {n = n} exact refl p = fromPrefix n p
-selectedHit approximate a p = subset (Approx.orderedHits a) p
-selectedHit {n = n} hybrid refl p = fromPrefix n p
-selectedHit {n = n} structural refl p = fromPrefix n p
-selectedHit {n = n} notes refl p = fromPrefix n p
+open import Data.List using (_++_)
+open import Data.Nat using (_<?_)
+
+appendSubset : ∀ {a b c d} → OrderedSubset a b → OrderedSubset c d →
+  OrderedSubset (a ++ c) (b ++ d)
+appendSubset empty r = r
+appendSubset (keep l) r = keep (appendSubset l r)
+appendSubset (skip l) r = skip (appendSubset l r)
+
+insertOrigin : ∀ score y xs {x} → x ∈ insert score y xs → x ∈ (y ∷ xs)
+insertOrigin score y [] p = p
+insertOrigin score y (z ∷ zs) p with ahead (score y) (score z)
+... | true = p
+... | false with p
+...   | here same = there (here same)
+...   | there later with insertOrigin score y zs later
+...     | here same = here same
+...     | there rest = there (there rest)
+
+orderOrigin : ∀ score acc xs {x} → x ∈ order score acc xs → x ∈ acc ⊎ x ∈ xs
+orderOrigin score acc [] p = inj₁ p
+orderOrigin score acc (y ∷ ys) p with contains y acc
+... | true with orderOrigin score acc ys p
+...   | inj₁ old = inj₁ old
+...   | inj₂ rest = inj₂ (there rest)
+orderOrigin score acc (y ∷ ys) p | false with orderOrigin score (insert score y acc) ys p
+... | inj₂ rest = inj₂ (there rest)
+... | inj₁ new with insertOrigin score y acc new
+...   | here same = inj₂ (here same)
+...   | there old = inj₁ old
+
+diverseOrigin : ∀ path seen xs {x} → x ∈ diverse path seen xs → x ∈ xs
+diverseOrigin path seen [] ()
+diverseOrigin path seen (y ∷ ys) p with frequency (path y) seen <? 3
+... | no _ = there (diverseOrigin path seen ys p)
+... | yes _ with p
+...   | here same = here same
+...   | there later = there (diverseOrigin path (path y ∷ seen) ys later)
+
+fusionOrigin : ∀ path tier vectors text {x} →
+  x ∈ fusion path tier vectors text → x ∈ (vectors ++ text)
+fusionOrigin path tier vectors text p = origin score (diverseOrigin path [] (order score [] (vectors ++ text)) p)
+  where
+  score : Hit → Weight
+  score h = combine (tier h) (contribution h 0 vectors) (contribution h 0 text)
+  origin : ∀ s {x} → x ∈ order s [] (vectors ++ text) → x ∈ (vectors ++ text)
+  origin s q with orderOrigin s [] (vectors ++ text) q
+  ... | inj₁ ()
+  ... | inj₂ found = found
+
+selectedHit : ∀ {n ref xs x observed} m → Page m n ref xs observed → x ∈ xs → x ∈ pageUniverse m ref
+selectedHit {n} words (_ , refl) p = fromPrefix n p
+selectedHit {n} exact (_ , refl) p = fromPrefix n p
+selectedHit {n} approximate (_ , a) p = subset (Approx.candidates a)
+  (fromPrefix n (subst (_ ∈_) (Approx.page a) p))
+selectedHit {n} {ref} hybrid (_ , a) p =
+  subset (appendSubset (HybridPage.semanticOrder a) (HybridPage.lexicalOrder a))
+    (fusionOrigin (Ranking.pathOf ref) (Ranking.discount ref)
+      (HybridPage.vectors a) (HybridPage.text a)
+      (fromPrefix n (subst (_ ∈_) (HybridPage.combined a) p)))
+selectedHit {n} structural (_ , refl) p = fromPrefix n p
+selectedHit {n} notes (_ , refl) p = fromPrefix n p
 
 flag : ∀ {A : Set} → Dec A → Bool
 flag (yes _) = true
@@ -325,18 +384,19 @@ record Packet (l : Limits) (e : Reference) (h : Trace) (t : Time) (q : Query) : 
     sent : read ≤ end
     check : Dec (Healthy e h read (selected q))
     rows : List Hit
+    observedStreams : Streams
     noView : published (view h read (selected q)) ≡ nothing → rows ≡ []
     page : ∀ v → published (view h read (selected q)) ≡ just v →
-      Page (mode q) l (limit q)
-        (ranking e read q v (usable (view h read (selected q)))) rows
+      Page (mode q) (limit q)
+        (ranking e read q v (usable (view h read (selected q)))) rows observedStreams
     authorized : ∀ v → published (view h read (selected q)) ≡ just v →
-      ∀ x → x ∈ ranking e read q v (usable (view h read (selected q))) →
+      ∀ x → x ∈ pageUniverse (mode q) (ranking e read q v (usable (view h read (selected q)))) →
       allowed e read (selected q) v x ≡ true
   encode : Reply
   encode = record
     { delivery = deliveryFor q (published (view h read (selected q)))
     ; readAt = read ; returned = end ; checkout = selected q
-    ; report = describe e h read (selected q) check ; hits = rows }
+    ; report = describe e h read (selected q) check ; hits = rows ; streams = observedStreams }
   visible : ∀ hit → hit ∈ rows → Σ Revision λ v →
     (published (view h read (selected q)) ≡ just v) ×
     allowed e read (selected q) v hit ≡ true
@@ -346,7 +406,7 @@ record Packet (l : Limits) (e : Reference) (h : Trace) (t : Time) (q : Query) : 
     impossible : ∀ {A : Set} → x ∈ [] → A
     impossible ()
   ... | just v = v , refl , authorized v snapshot x
-    (selectedHit {l} {limit q} (mode q) (page v snapshot) found)
+    (selectedHit {limit q} (mode q) (page v snapshot) found)
 ```
 
 ## Observe every arrival and account for every sample
@@ -436,14 +496,14 @@ module Answers {l e h} (r : Readers l e h) where
     completed h (ticket q) ≡ just r →
     (checkout r ≡ selected q) × Truth e h (readAt r) (selected q) (report r) ×
     Σ Revision λ w → (published (view h (readAt r) (selected q)) ≡ just w) ×
-      Page (mode q) l (limit q) (expected e h r q w) (hits r) ×
+      Page (mode q) (limit q) (expected e h r q w) (hits r) (streams r) ×
       (∀ x → x ∈ hits r → allowed e (readAt r) (selected q) w x ≡ true)
   deliveredPage t q a result issued answered done
     with completedPacket t q a result issued answered done
   ... | _ , p , refl , w , actual =
     refl , accurate e h _ _ (Packet.check p) , w , actual , Packet.page p w actual ,
     λ x found → Packet.authorized p w actual x
-      (selectedHit {l} {limit q} (mode q) (Packet.page p w actual) found)
+      (selectedHit {limit q} (mode q) (Packet.page p w actual) found)
 
   resumed : Resumption l e h
   resumed = record { correctKind = kind ; afterPublication = publication ; preserve = retainQuery

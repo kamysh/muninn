@@ -29,6 +29,7 @@ import Muninn.SearchRemoval as Removal
 import Muninn.SearchContinuation as Reconnect
 import Muninn.Service as S
 import Muninn.ReleaseBudget as Targets
+import Muninn.SearchQuality as Quality
 import Muninn.SourceInventory as Inputs
 open import Data.Bool using (Bool; true; false)
 open import Data.Nat using (ℕ; zero; suc)
@@ -400,22 +401,27 @@ A raw machine is not a certified implementation. For a release, pin the
 observer to independent source, database and process measurements and
 exercise every mode on a populated workload. The witness must be on the
 same machine. Reusing a search from a different branch would not establish
-this condition.
+this condition. Fix the study independently of the release witness.
+A complete latency ledger alone cannot authorize a release. The quality
+evidence must use the same trace and the same independent rankings.
 
 ```agda
-  record Release (limits : P.Limits) : Set₁ where
+  record Release (study : Quality.Plan) (limits : P.Limits) : Set₁ where
     field
       accepted : Certified limits
       path : History
       raw : Raw path
-      measured : Targets.Qualification limits e (trace path)
+      measured : Targets.Qualification study limits e (trace path)
       demonstrates : ∀ mode → P.Witness e (trace path) mode
 
     performance : P.Performance limits e (trace path)
     performance = Targets.Qualification.performance measured
       (S.Execution.clients (Certified.account accepted path raw))
 
-  witnessed : ∀ {l} → Release l → ∀ mode → Σ History λ path →
+    quality : Quality.Qualified study limits e (trace path)
+    quality = Targets.Qualification.retrievalQuality measured
+
+  witnessed : ∀ {study l} → Release study l → ∀ mode → Σ History λ path →
     Raw path × P.Purpose l e (trace path) × P.Witness e (trace path) mode
   witnessed release mode = Release.path release , Release.raw release ,
     everyExecution (Release.accepted release) _ (Release.raw release) ,
