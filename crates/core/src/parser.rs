@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod agda;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Language {
     Rust,
     Go,

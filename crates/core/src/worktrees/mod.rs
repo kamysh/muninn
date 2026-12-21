@@ -682,7 +682,7 @@ async fn reconcile_family_targets(
         }
         attempted += 1;
         match reconcile_checkout(
-            cache.checkouts.entry(target.checkout).or_default(),
+            cache.checkout(target.checkout),
             client,
             &target,
             &git,
@@ -731,10 +731,11 @@ async fn reconcile_family_targets(
     ))
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SourceFile {
     path: String,
     // An inherited published version needs no filesystem content read.
+    #[serde(skip)]
     source: Option<String>,
     structured: bool,
     hash: Vec<u8>,
@@ -998,12 +999,12 @@ fn scan_changed_file(
             return Ok(hit);
         }
     }
-    let bytes = match pipeline::read_within_limit(&path, limits.selected_bytes) {
-        Ok(bytes) => bytes,
+    let input = match pipeline::read_within_limit(&path, limits.selected_bytes) {
+        Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let Some(bytes) = bytes else {
+    if matches!(input, pipeline::Input::Oversized) {
         scan.oversized.insert(key.to_owned());
         return Ok(None);
     };
@@ -1015,10 +1016,7 @@ fn scan_changed_file(
         );
         scan.stamps.insert(key.to_owned(), stamp);
     }
-    if bytes.contains(&0) {
-        return Ok(None);
-    }
-    let Ok(source) = String::from_utf8(bytes) else {
+    let pipeline::Input::Text(source) = input else {
         return Ok(None);
     };
     let path = key;
@@ -1170,7 +1168,6 @@ async fn reconcile_checkout_pass(
     } else {
         BTreeMap::new()
     };
-    cache.validate(&previous, refresh_graph || !analysis_current);
     let candidates = if analysis_current
         && row.get::<_, Option<String>>(5).as_deref() == Some(stamp.as_str())
         && !row.get::<_, bool>(6)
@@ -1210,6 +1207,12 @@ async fn reconcile_checkout_pass(
         }
     }
     tx.commit().await?;
+    cache.restore(
+        target,
+        &storage_generation,
+        refresh_graph || !analysis_current,
+    );
+    cache.validate(&previous, refresh_graph || !analysis_current);
     let mut observed = if let Some(paths) = candidates.filter(|_| inherited.len() == previous.len())
     {
         let mut observations = Scan {

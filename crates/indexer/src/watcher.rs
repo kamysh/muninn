@@ -286,7 +286,12 @@ async fn watch_family(
     let mut watcher = Subscription::new(&root, RecursiveMode::NonRecursive, tx, overflow.clone());
     let mut watched = std::collections::HashSet::new();
     let mut changed: Option<Vec<PathBuf>> = None;
-    let mut cache = muninn_core::worktrees::AuditCache::default();
+    let mut cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join(".cache")))
+        .map(|p| muninn_core::worktrees::AuditCache::persistent(p.join("muninn/audit")))
+        .unwrap_or_default();
     let mut audit = AuditSchedule {
         next: tokio::time::Instant::now(),
     };

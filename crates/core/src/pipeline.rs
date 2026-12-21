@@ -13,18 +13,58 @@ use uuid::Uuid;
 
 use crate::config::FileLimits;
 
-pub(crate) fn read_within_limit(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
+pub(crate) enum Input {
+    Text(String),
+    Binary,
+    Oversized,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<[u8; 4096]> = const { std::cell::RefCell::new([0; 4096]) };
+}
+
+// Synchronous: the thread-local borrow never spans an await or another file.
+pub(crate) fn read_within_limit(path: &Path, limit: u64) -> std::io::Result<Input> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() > limit {
-        return Ok(None);
+        return Ok(Input::Oversized);
     }
-    let mut bytes = Vec::new();
     tracing::trace!(path = %path.display(), "reading selected file contents");
-    std::fs::File::open(path)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+    let mut file = std::fs::File::open(path)?;
+    SCRATCH.with_borrow_mut(|buf| read_text(&mut file, limit, buf))
+}
+
+fn read_text(
+    input: &mut impl std::io::Read,
+    limit: u64,
+    buf: &mut [u8; 4096],
+) -> std::io::Result<Input> {
+    let mut text = Vec::new();
+    let mut valid = 0;
+    loop {
+        let remaining = limit - text.len() as u64;
+        let cap = remaining.saturating_add(1).min(buf.len() as u64) as usize;
+        let n = match input.read(&mut buf[..cap]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if n == 0 {
+            return Ok(String::from_utf8(text).map_or(Input::Binary, Input::Text));
+        }
+        if n as u64 > remaining {
+            return Ok(Input::Oversized);
+        }
+        if buf[..n].contains(&0) {
+            return Ok(Input::Binary);
+        }
+        text.extend_from_slice(&buf[..n]);
+        // Recheck only the unfinished character from the preceding block.
+        match std::str::from_utf8(&text[valid..]) {
+            Ok(_) => valid = text.len(),
+            Err(e) if e.error_len().is_none() => valid += e.valid_up_to(),
+            Err(_) => return Ok(Input::Binary),
+        }
+    }
 }
 
 /// Per-file watchdog for `index_repo`'s inner loop. If a single file's full
@@ -85,15 +125,12 @@ async fn index_file_unlocked(
     limits: FileLimits,
 ) -> Result<()> {
     let file_path = path.to_string_lossy().to_string();
-    let bytes = read_within_limit(physical, limits.selected_bytes)?;
-    if bytes.is_none() {
+    let input = read_within_limit(physical, limits.selected_bytes)?;
+    if matches!(input, Input::Oversized) {
         tracing::warn!(path=%path.display(), limit=limits.selected_bytes,
             "selected file exceeds family byte limit; raise the limit, exclude the path, or reduce the file");
     }
-    let Some(source) = bytes
-        .filter(|bytes| !bytes.contains(&0))
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-    else {
+    let Input::Text(source) = input else {
         delete_file_chunks(client, repo_id, &file_path).await?;
         graph::delete_file_symbols(client, repo_id, &file_path).await?;
         return Ok(());
@@ -285,13 +322,7 @@ async fn backfill_one_file(
     structural_limit: u64,
 ) -> Result<()> {
     let file_path = file.to_string_lossy().to_string();
-    let Ok(Some(bytes)) = read_within_limit(physical, structural_limit) else {
-        return Ok(());
-    };
-    if bytes.contains(&0) {
-        return Ok(());
-    }
-    let Ok(source) = String::from_utf8(bytes) else {
+    let Ok(Input::Text(source)) = read_within_limit(physical, structural_limit) else {
         return Ok(());
     };
     let Some(lang) = Language::detect_source(&file_path, &source) else {
@@ -468,7 +499,7 @@ pub fn path_excluded(overrides: &ignore::overrides::Override, rel: &Path) -> boo
 }
 
 /// The classification of a repo-relative path. Spec: Muninn.Config.Decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Decision {
     /// Matched `exclude` — never indexed.
     Drop,
@@ -764,6 +795,42 @@ pub async fn backfill_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_rejection_stops_at_the_deciding_block() {
+        let mut scratch = [0; 4096];
+        for (offset, byte) in [(0, 0x89), (4095, 0), (4096, 0), (8100, 0xff)] {
+            let mut bytes = vec![b'x'; 1024 * 1024];
+            bytes[offset] = byte;
+            let mut reader = std::io::Cursor::new(bytes);
+            assert!(matches!(
+                read_text(&mut reader, u64::MAX, &mut scratch).unwrap(),
+                Input::Binary
+            ));
+            assert_eq!(reader.position(), ((offset / 4096 + 1) * 4096) as u64);
+        }
+    }
+
+    #[test]
+    fn text_boundaries_and_growth() {
+        let mut scratch = [0; 4096];
+        for split in 1..=3 {
+            let text = "x".repeat(4096 - split) + "🦀";
+            let len = text.len() as u64;
+            let read = |mut bytes: &[u8], limit, scratch: &mut [u8; 4096]| {
+                read_text(&mut bytes, limit, scratch).unwrap()
+            };
+            assert!(matches!(read(text.as_bytes(), len, &mut scratch),Input::Text(s) if s == text));
+            assert!(matches!(
+                read(&text.as_bytes()[..4096], len, &mut scratch),
+                Input::Binary
+            ));
+            assert!(matches!(
+                read(text.as_bytes(), len - 1, &mut scratch),
+                Input::Oversized
+            ));
+        }
+    }
 
     fn ov(globs: &[&str]) -> ignore::overrides::Override {
         let v: Vec<String> = globs.iter().map(|s| s.to_string()).collect();
