@@ -100,6 +100,12 @@ rm "$HOME/.local/bin/muninn" "$HOME/.local/bin/muninn-index" "$HOME/.local/bin/m
 ```
 
 A Nix profile installation should be removed through that profile instead.
+After stopping the watcher, you can discard its scan checkpoints under
+`$XDG_CACHE_HOME/muninn/audit` (absolute cache root) or
+`$HOME/.cache/muninn/audit` (fallback). Check the service's environment
+first. These files include repository paths and metadata. Removing them
+forces fresh scans on restart and leaves PostgreSQL data intact.
+
 Remove `~/.config/muninn` and `~/.local/state/muninn` only if you also want to discard
 configuration/logs. Local model caches may be shared; identify their actual path
 and other users before removing them. Edit only the matching `~/.pgpass` entry,

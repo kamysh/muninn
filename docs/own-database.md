@@ -65,6 +65,11 @@ create their schemas. If ownership differs, the administrator must provide the
 necessary database CREATE privilege and ownership of existing application objects;
 a SELECT-only role is insufficient. Enable vector in `public`, as the migration
 templates explicitly use `public.vector` and its operator class.
+Muninn 2.2.0 also uses `public.vector_norm` in the partial index for
+unusable chunks. Verify that the application role can execute
+`SELECT public.vector_norm('[3,4]'::public.vector);` (expected result 5).
+Allow time for [family migrations and reconciliation](upgrading.md#muninn-220-search-recovery-and-ranking)
+before checking semantic coverage.
 
 The first public migration checks extension presence and AGE schema usage. That
 check is not a complete test of later graph creation/indexing permissions. Verify

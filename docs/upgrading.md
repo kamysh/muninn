@@ -12,6 +12,24 @@ search slots and mutation receipts. Each family gains vector revisions and
 a generation for each chunk. Updating existing chunk tables can take time
 and requires a write lock. These migrations preserve stored vectors.
 
+The family migration builds a partial index of unusable vectors. It reads
+the chunk table once and can block writes during the build. After startup,
+the watcher checks enabled, unpaused families. It schedules missing or
+zero-norm vectors marked embedded for repair alongside pending chunks.
+When a provider returns no usable signal for a chunk, Muninn can record it
+as absent. A provider error leaves work for a later attempt. Check provider
+access and usage costs before starting a hosted installation. New or repaired
+chunks may send source text to that provider.
+
+The first audit under the new [content rules](configuration.md#searchable-content)
+rechecks file metadata and reads files when previous observations cannot
+be reused. Changed search text gets new chunks even on a clean checkout.
+Allow every linked checkout to publish its view. Old shared versions can
+remain until the last reference moves. Chunk counts can fall when large
+payloads disappear. There is no manual reindex or SQL cleanup step.
+Later restarts can reuse validated scan metadata. Periodic audits still
+look for missed filesystem events.
+
 A disconnected search can finish in the watcher. Keep the returned
 continuation ID to retrieve the result. For database writes, send the same
 mutation ID and arguments when retrying a lost reply. Global settings keep
@@ -148,6 +166,44 @@ repositories as well as its process state. See
 [macOS filesystem permissions](get-started.md#macos-access-to-documents-desktop-and-other-protected-locations)
 and [automatic-update verification](get-started.md#verify-automatic-updates).
 Terminal/MCP search success is not proof that the launchd watcher can read Documents.
+
+## Verify search coverage
+
+Use a freshly connected MCP client after installation or upgrade. Repeat
+these checks for the main checkout and each linked checkout you use.
+A running service alone cannot establish that the right files are visible.
+
+1. Check `muninn status` and `muninn config /absolute/path/to/checkout --json`.
+   Check that the family is enabled, unpaused and free of indexing errors.
+   Review watcher logs for failed migrations, unreadable files and provider errors.
+2. Call `search_fulltext` for a known identifier. Open the file at the
+   returned lines and check the expected declaration. During a Git conflict
+   the last published view can remain visible.
+3. Call `search_semantic` with a description of that declaration. For
+   example, in a checkout with a request validator, use these MCP arguments
+   after replacing the path and query with your own.
+
+```json
+{"repo":"/absolute/path/to/checkout","query":"validate incoming requests","limit":3}
+```
+
+Inspect the returned matches and the completed response's `coverage` object.
+If indexing is still in progress, follow the returned continuation first.
+
+| Field | What to check |
+| --- | --- |
+| `total` | Visible search chunks in this view. Zero warrants a selection and indexing check if you expected code. |
+| `usable` | Chunks with usable vectors. |
+| `pending` | Chunks eligible for background work, including invalid embedded claims. Check again after the watcher runs. |
+| `waiting` | Remaining chunks without a usable vector, including absent results. They count against coverage and are outside automatic backfill. |
+| `complete` | True when usable equals total. Check for a nonempty view and relevant hits separately. |
+
+For example, 97 usable chunks, two pending and one waiting give 100 total.
+After two successful repairs, coverage is still incomplete at 99 of 100.
+If pending work stalls, check watcher and provider errors. For waiting
+chunks inspect the relevant text with full-text search and the original
+file. A retry of the same search does not schedule absent rows. Do not
+delete source files or exclude a file type to raise the percentage.
 
 ## Failure and recovery
 

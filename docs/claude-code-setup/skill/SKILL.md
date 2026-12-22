@@ -88,6 +88,20 @@ muninn config "$ROOT" --json
 muninn preflight "$ROOT" --json
 ```
 
+When checking indexing health, use a known identifier with `search_fulltext`
+and a description of its behavior with `search_semantic` in the same checkout.
+Inspect actual hits and the completed semantic response's `coverage`.
+Check that `total` is plausible and `usable` equals `total` for full coverage.
+`pending` includes invalid vectors eligible for repair. `waiting` includes
+absent vectors outside automatic retry. A zero total can still be complete.
+Check the family state and watcher logs if coverage stalls.
+
+After upgrades reconnect the MCP client and let the watcher refresh shared
+file versions. Large encoded values, repeated padding and invisible-only
+lines can disappear from search while the original file remains intact.
+Read the file directly for exact literals. A lower chunk count alone
+does not justify reindexing or broadening exclusions.
+
 For an unregistered directory, begin with `preflight PATH --json`; it returns
 creation policy/defaults without registering. `config PATH --json` reports
 `not_registered` until registration exists.
@@ -101,9 +115,8 @@ family searches; inspect status/configuration for pending targets and errors. Ch
 exclusions based on what the task needs and the actual inventory, including
 build outputs, dependencies and generated bundles. Review incomplete inventory
 and warnings before deciding to start. `index.exclude` drops files;
-`index.vendor` retains text search and defers embeddings. The Git worktree
-search path currently does not lazily warm those deferred vectors or apply the
-legacy vendor ranking penalty; do not assume equivalent semantic coverage.
+`index.vendor` retains text search and defers embeddings. The watcher fills
+pending vectors in the background. Hybrid ranking discounts vendor hits.
 Family rules extend frozen defaults; last match wins, exclusion precedes vendor classification,
 and a pruned parent must be re-included before its children can be included.
 
@@ -146,7 +159,9 @@ interrupted authorized run. A policy change for an already enabled family can
 trigger reconciliation. JSON responses have `api_version`, `ok`, and `data` or
 `error`; check exit status and error codes. On a revision/identity conflict,
 re-read and review the change before retrying. Respect reported capabilities:
-changing an existing embedding profile is currently unsupported. Normal
+ordinary policy saves cannot change the embedding profile. The separate
+`recreate_index` tool clears derived data and requires an agreed rebuild.
+Never use it for routine upgrades or to clear pending embeddings. Normal
 startup/preparation applies schema migrations automatically; read-only
 inspect/check/preflight do not. Users do not need a separate migration script.
 

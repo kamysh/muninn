@@ -27,8 +27,9 @@ settings are not all configurable in the current runtime.
 
 ## Current MCP tools
 
-The eight tools in `McpTool` correspond to the names advertised and dispatched
-in `crates/mcp/src/main.rs`; their handlers are in `crates/mcp/src/tools.rs`.
+The eight search and knowledge tools below are part of the 24 tools
+advertised by the server. Their handlers are in `crates/mcp/src/tools.rs`.
+The remaining tools are listed under administration and continuation.
 
 | Catalog | Wire name | Handler |
 | --- | --- | --- |
