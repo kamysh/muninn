@@ -71,6 +71,20 @@ files matter before the first index starts. An enabled family discovers linked
 worktrees automatically and shares its configuration across them. Independent
 non-Git directories can also be registered.
 
+## What search includes
+
+Muninn keeps the original text for parsing and stores a separate search view.
+For example, a function containing a large inline image can still be found by
+name and line number even when the encoded image is omitted from the search
+results. Use the source file for an exact literal lookup. See the
+[content rules](docs/configuration.md#searchable-content).
+
+When upgrading to 2.2.0, replace all three programs, restart the watcher and
+reconnect each MCP client. The watcher refreshes affected files even if Git
+shows no edits. It also repairs invalid vector entries. A search can return
+hits before all vectors are ready. [Check semantic coverage](docs/upgrading.md#verify-search-coverage)
+in each checkout you rely on.
+
 ## What runs
 
 | Component | Role |

@@ -71,7 +71,8 @@ name or port conflict.
 6. **First family.** Use the JSON sequence below. Registration/configuration alone
    does not authorize first indexing. New-family defaults snapshot the global
    provider, watcher and file-selection settings. Inspect the visible defaults
-   and choose the intended backend before registration. Existing embedding-profile changes are unsupported.
+   and choose the intended backend before registration. Changing an existing profile requires the
+   guarded `recreate_index` operation and separate agreement on its effects.
 7. **Agent client.** Register Muninn in Codex and/or Claude and install the shared
    skill through [Agent setup](docs/claude-code-setup/INSTALL.md). Include the
    [Codex permissions for all Muninn tools](docs/claude-code-setup/INSTALL.md#run-all-muninn-tools-without-codex-prompts)
@@ -137,6 +138,10 @@ Report each observed outcome separately:
 - Family policy, indexing authorization and preflight warnings.
 - Daemon status and indexing completion/error evidence.
 - A fresh client MCP connection and a known-term search in the intended checkout.
+- [Semantic coverage](docs/upgrading.md#verify-search-coverage) and relevant
+  results from `search_semantic`. Record total, usable, pending and waiting
+  separately for the selected checkout. Allow normal reconciliation to
+  replace old chunks. Never remove a family to force this upgrade.
 - Skill discovery and reminder delivery in the chosen client. Distinguish tested
   command output from observed startup/resume/post-compaction delivery, and report
   any lifecycle check not performed or a reminder explicitly omitted by agreement.

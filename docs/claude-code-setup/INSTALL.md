@@ -292,10 +292,15 @@ gates or duplicating a separate Mimir startup reminder; review any overlap.
    command, not lifecycle delivery.
 2. Reconnect Muninn through the client's controls, or start a new client session
    to load the executable, skills and guidance. Do not kill unrelated sessions.
-3. Confirm Muninn's eight tools appear. `mcp list` verifies configuration; a real
+3. Confirm the server advertises all 24 tools. `mcp list` verifies configuration; a real
    tool call verifies the connected server.
 4. Ask for a known indexed term with `search_fulltext`, setting `repo` to the
    actual checkout. Read the returned source and verify its checkout path.
+   Then use [the semantic coverage check](../upgrading.md#verify-search-coverage)
+   in that same session. Report pending work or absent vectors even when a
+   search returned results. After an upgrade repeat in each connected client.
+   Replacing a binary on disk leaves an existing stdio process running its
+   previous version.
 5. Check `config PATH --json` / `preflight PATH --json` with the installed CLI.
    Successful policy inspection does not itself mean first indexing completed.
 6. Check reminder delivery separately for a fresh session, a resumed session and

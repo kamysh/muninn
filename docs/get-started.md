@@ -96,28 +96,31 @@ for missing extensions, preload and privilege setup.
 
 ## 3. Install matching binaries
 
-Build from [the source checkout](development.md#building-and-testing) or,
-once v2.2.0 is published, install the matching binaries with these commands.
+For an existing installation, use [Upgrading](upgrading.md) before replacing
+any files. For a new installation, [build this checkout](development.md#building-and-testing)
+or use the release archive once v2.2.0 is published. Run the following in
+a temporary directory. The checksum must pass before extraction.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)  TARBALL=muninn-linux-amd64.tar.gz ;;
-  Linux-aarch64) TARBALL=muninn-linux-arm64.tar.gz ;;
-  Darwin-arm64)  TARBALL=muninn-darwin-arm64.tar.gz ;;
-  *) echo "See the source-build instructions for this platform" >&2; exit 1 ;;
-esac
-curl -fL "https://github.com/kamysh/muninn/releases/download/v2.2.0/${TARBALL}" \
-  | tar -xz -C "$HOME/.local/bin"
-chmod +x "$HOME/.local/bin/muninn" "$HOME/.local/bin/muninn-index" "$HOME/.local/bin/muninn-mcp"
-```
-
-**Verify the download** — each release publishes a `${TARBALL}.sha256` file:
-
-```sh
-curl -fL "https://github.com/kamysh/muninn/releases/download/v2.2.0/${TARBALL}" -o "${TARBALL}"
-curl -fL "https://github.com/kamysh/muninn/releases/download/v2.2.0/${TARBALL}.sha256" -o "${TARBALL}.sha256"
-sha256sum -c "${TARBALL}.sha256"   # macOS: shasum -a 256 -c "${TARBALL}.sha256"
+(
+  set -eu
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)  TARBALL=muninn-linux-amd64.tar.gz ;;
+    Linux-aarch64) TARBALL=muninn-linux-arm64.tar.gz ;;
+    Darwin-arm64)  TARBALL=muninn-darwin-arm64.tar.gz ;;
+    *) echo "See the source-build instructions for this platform" >&2; exit 1 ;;
+  esac
+  url="https://github.com/kamysh/muninn/releases/download/v2.2.0"
+  curl -fL "$url/$TARBALL" -o "$TARBALL"
+  curl -fL "$url/$TARBALL.sha256" -o "$TARBALL.sha256"
+  case "$(uname -s)" in
+    Darwin) shasum -a 256 -c "$TARBALL.sha256" ;;
+    Linux) sha256sum -c "$TARBALL.sha256" ;;
+  esac
+  mkdir -p "$HOME/.local/bin"
+  tar -xzf "$TARBALL" -C "$HOME/.local/bin" muninn muninn-index muninn-mcp
+  chmod +x "$HOME/.local/bin/muninn" "$HOME/.local/bin/muninn-index" "$HOME/.local/bin/muninn-mcp"
+)
 ```
 
 **macOS only — quarantine flag.** macOS adds a quarantine attribute to files downloaded via a *browser*, which blocks them from running. If you downloaded the archive with a browser, remove it:
@@ -127,9 +130,6 @@ xattr -d com.apple.quarantine ~/.local/bin/muninn ~/.local/bin/muninn-index ~/.l
 ```
 
 `curl` downloads do **not** set this attribute, so the command above is unnecessary if you used the `curl` snippet.
-
-To build instead, follow [Building and testing](development.md#building-and-testing).
-For an upgrade of a running installation, follow [Upgrading](upgrading.md).
 
 Put `~/.local/bin` on PATH in your shell startup file if necessary:
 
@@ -309,7 +309,8 @@ The TUI opens one configuration form with explanations beside the focused
 setting. New repositories copy the global provider, request size, change delay
 and file-selection defaults. For the local setup above, Local is already selected.
 Review the visible defaults before saving; custom edits belong to this family.
-The embedding profile cannot currently be changed after family registration.
+Choose the embedding profile carefully. After registration, changing it
+requires a separate [index recreation](configuration.md#changing-an-embedding-profile).
 Hosted providers send selected text to their API and require matching global
 provider/model/key settings. The form shows missing keys before saving or
 starting; use `muninn config edit --global` in another terminal, then Rescan to
@@ -372,7 +373,11 @@ Verify separately:
 4. The watcher is active and its logs contain no unresolved indexing error.
 5. The client lists Muninn and can call `search_fulltext` for a known indexed term,
    with `repo` set to the intended checkout. Inspect the returned source range.
-6. The skill and reminder reach the agent. Follow the client-specific delivery
+6. Run [the semantic coverage check](upgrading.md#verify-search-coverage)
+   on the same checkout. Choose a file containing actual code. A file made
+   entirely of [filtered content](configuration.md#searchable-content) can
+   be selected and still contribute zero chunks.
+7. The skill and reminder reach the agent. Follow the client-specific delivery
    checks in [Agent setup](claude-code-setup/INSTALL.md#verify-what-actually-loaded),
    including hook review where required. Report untested lifecycle events.
 

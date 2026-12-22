@@ -7,6 +7,11 @@ in the actual checkout. Use the hits to choose source ranges to inspect; this
 avoids guessing filenames and scanning unrelated code. Direct reads and `rg`
 are useful for known targets, literal text and checking current source.
 
+For a health check, confirm a known identifier with `search_fulltext` and
+inspect `search_semantic` results and coverage for the same checkout.
+Use the original file to check large encoded literals and padding that
+Muninn can omit from searchable text.
+
 At startup, resume or after compaction, identify which gaps Muninn could fill
 before rebuilding your understanding from scratch. Preserve durable, non-obvious
 repository findings for future sessions. Reminders guide this judgment without

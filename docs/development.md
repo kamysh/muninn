@@ -114,6 +114,41 @@ references. Text chunks and compatible vectors are shared. Preparations commit
 per file before publication, so compatible work can survive retries. New
 vectors are filled separately from text and structural publication.
 
+### Reading and refreshing unchanged files
+
+The reader in [pipeline.rs](../crates/core/src/pipeline.rs) reuses a
+4 KiB buffer per thread. It accumulates accepted text separately, carries
+incomplete UTF-8 sequences across reads and stops on definite binary input.
+The buffer size bounds a single read. It sets no bound on total file memory.
+
+The watcher saves per-checkout metadata under `$XDG_CACHE_HOME/muninn/audit`
+when the cache root is absolute, otherwise under `$HOME/.cache/muninn/audit`
+when available. Paths, hashes and version IDs can be sensitive. Source
+bodies are skipped during serialization. On Unix, reuse requires matching
+device, inode, length, modification and change times, selection decision
+and limits. Validate against published membership before reusing a version.
+The checkpoint checksum binds the family, checkout, storage, root and
+analysis and projection revisions. A rebuild, invalid checkpoint or missing
+change stamp forces fresh work. Filesystem events and periodic audits still
+discover changes. See [audit.rs](../crates/core/src/worktrees/audit.rs).
+
+[Search projection](../crates/core/src/parser/projection.rs) runs before
+chunk splitting. Keep original text for hashes, source caching and parsing.
+For files changed by the filter, `search-projection-1` distinguishes new
+chunks from older versions of identical source. A rule change must invalidate
+both the audit scope and affected chunk versions. See the
+[literate contract](../spec/Muninn/IndexFsm.lagda.md).
+
+To test an upgrade, publish fixtures with the previous build in a disposable
+database. Verify the two executables contain their intended revisions.
+Reconcile unchanged files with the candidate. Compare cached source hashes,
+checkout membership, retained text and line ranges. Include a payload-only
+file, mixed code and payload, a long identifier and invisible padding.
+Reconcile again and check that retained IDs stay stable. Verify missed edits
+are discovered after restart as well.
+
+### Publication and coverage
+
 The selected checkout's membership, structural snapshot, and publication
 generation advance in one transaction. Structural search uses the saved
 snapshot and can read an older checkout's AGE graph until its next publication.
@@ -149,6 +184,13 @@ partial B-tree on file version for unusable embeddings. PostgreSQL checks
 the predicate on writes. Counts include pending, absent and zero-norm
 vectors in the missing total even when a row is marked embedded. Provision
 for the index build and its write lock when upgrading a large family.
+
+The backfill worker groups eligible chunks by content and skips locked
+rows. An embedded claim with a missing or zero-norm vector is eligible.
+A usable result restores semantic eligibility. An empty result or a
+correctly sized vector with no signal resolves to absent. Wrong nonempty
+dimensions are errors. Exercise these transitions with the guarded
+`tiered_indexing` tests, including the second pass over absent rows.
 
 File watching and fallback Git discovery find edits, newly linked checkouts and
 worktree removal. A first search of a new linked checkout in an already indexed,
@@ -348,9 +390,9 @@ and timing evidence described in [SearchQuality](../spec/Muninn/SearchQuality.la
   certify that the published view is current.
 - `status PATH`, `pause`, `resume`, `remove` look up the registered locator, not
   arbitrary worktree paths. `config PATH --json` and code searches resolve families.
-- Worktree hybrid ranking uses the two ranked result lists without a vendor
-  penalty. The separate vector worker can fill pending embeddings while all
-  published chunks remain available to text search.
+- Hybrid fusion multiplies vendor scores by 3/10. The watcher can fill
+  pending vectors independently of text search. An absent vector remains
+  in the [coverage denominator](upgrading.md#verify-search-coverage).
 - New families snapshot global provider/model settings. Use the guarded
   `recreate_index` MCP operation to change an existing profile. It preserves
   authored notes and clears derived vectors so an old profile cannot be reused.

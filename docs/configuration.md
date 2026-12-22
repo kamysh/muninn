@@ -133,10 +133,14 @@ credential store or simultaneous multi-provider key map. Global embeddings also
 serve curated knowledge. Hosted requests send source chunks and query text to
 the provider.
 
-A registered family's backend/model/dimension cannot currently be changed through
-policy apply. `capabilities` and candidate checking expose this limit. Do not
-suggest remove/re-add as a routine setting change: removal destroys the family
-index and registration. A model migration needs its own reviewed procedure.
+### Changing an embedding profile
+
+Ordinary policy changes cannot replace a registered family's backend, model
+or vector dimensions. The guarded MCP tool `recreate_index` accepts a new
+profile and clears derived index data, including old note vectors. Authored
+notes survive. Review the family, new provider, data transfer and rebuild cost
+before authorizing that operation. Routine upgrades and invalid-vector
+recovery use the existing profile and require no recreation.
 
 `muninn remove PATH` uses the registered path displayed by `muninn status`.
 Its confirmation names the repository and includes all indexed worktrees in the
@@ -145,7 +149,9 @@ indexing or asking the indexer to yield. An unregistered path has nothing to rem
 
 ## File selection
 
-Git ignore files are not consulted. Rules classify paths as:
+Metadata preflight does not consult Git ignore files. Runtime Git indexing
+honors them and allows explicit Muninn inclusions to override them. Rules
+classify paths as:
 
 - **Excluded:** no chunks or embeddings.
 - **Tier 1:** searchable text and eager embeddings.
@@ -167,15 +173,39 @@ and preflight after editing.
 Choose rules according to what you need searchable. Excluding dependencies can
 be appropriate; keeping their source as vendor can also be useful. Do not assume
 that all dependency/build files are valuable or that vendor classification makes
-indexing free. The Git worktree search path currently neither lazily warms vendor
-embeddings nor applies the legacy tier ranking penalty. Vendor text remains
-available through full-text/hybrid text results; semantic coverage requires a
-stored vector. These are current runtime limits, not promises of future behavior.
+indexing free. Vendor text is available to full-text search while the
+watcher fills pending vectors. Hybrid ranking scales vendor scores to 30%
+of their original value. Semantic matches require a usable vector.
 
 Global `[index].exclude` and `.vendor` are captured into a new family's frozen
 default rules and remain runtime defaults for unbound registrations. Later global
 edits do not replace an existing family's snapshot or saved policy.
 Use the family TUI or JSON interface to change selection.
+
+### Searchable content
+
+Selection determines which files Muninn may read. The reader stops on a
+NUL byte, invalid UTF-8 or a size limit violation. It reuses a 4 KiB buffer
+and can read multiple blocks to decide. A binary file with a text-like
+prefix can therefore require more than one read.
+
+For accepted text, Muninn parses the original source and prepares a separate
+view for full-text search and embeddings. The following rules apply to the
+content regardless of filename or provider. They add no extension exclusions.
+
+- Long, diverse Base64-like values in quotes, embedded data URIs and
+  standalone encoded lines can be omitted starting at 2,048 characters.
+  A short string or an ordinary hexadecimal digest stays searchable.
+- In quoted values and certain delimited fields, a run of 4,096 or more
+  copies of one ASCII letter or digit is omitted. A label beside it survives.
+- A line containing only spaces, tabs and zero-width spaces loses the
+  invisible padding. A zero-width space inside visible text remains.
+
+Each omitted span becomes one space. Line numbers stay aligned with the
+source. A payload-only file can have no search chunks. These rules are
+heuristics. To inspect an encoded literal, open the original file. They
+provide no protection against sending secrets to a hosted provider.
+See the [exact predicates](../spec/Muninn/IndexFsm.lagda.md).
 
 ## Inspect, check, save, start
 
