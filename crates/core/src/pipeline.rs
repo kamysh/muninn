@@ -240,26 +240,12 @@ pub(crate) async fn prepare_chunks(
                     "provider returned the wrong number of embeddings"
                 );
                 for (c, emb) in chunk_batch.iter_mut().zip(embeddings) {
-                    if emb.is_empty()
-                        || (emb.len() == expected_dim && !crate::embeddings::usable_vector(&emb))
-                    {
-                        tracing::warn!(
-                            "embedder returned empty vector for chunk in {}; storing without embedding",
-                            file_path
-                        );
-                        c.embedding_state = EmbeddingState::Absent;
-                    } else if emb.len() != expected_dim {
-                        anyhow::bail!(
-                            "ValidStoredEmbedding violation: embedding dimension {} != expected {} \
-                             for chunk in {}; switching backends requires unregister + re-index",
-                            emb.len(),
-                            expected_dim,
-                            file_path
-                        );
+                    c.embedding = chunk_vector(emb, expected_dim)?;
+                    c.embedding_state = if c.embedding.is_some() {
+                        EmbeddingState::Embedded
                     } else {
-                        c.embedding = Some(emb);
-                        c.embedding_state = EmbeddingState::Embedded;
-                    }
+                        EmbeddingState::Absent
+                    };
                 }
             }
         }
@@ -270,6 +256,21 @@ pub(crate) async fn prepare_chunks(
         }
     }
     Ok((chunks, symbols))
+}
+
+// An unknown-only text has no direction. Malformed provider responses
+// instead fail the batch so the next watcher pass can retry.
+fn chunk_vector(embedding: Vec<f32>, expected_dim: usize) -> Result<Option<Vec<f32>>> {
+    anyhow::ensure!(
+        embedding.is_empty() || embedding.len() == expected_dim,
+        "ValidStoredEmbedding violation: embedding dimension {} != expected {expected_dim}",
+        embedding.len()
+    );
+    anyhow::ensure!(
+        embedding.iter().all(|x| x.is_finite()),
+        "non-finite chunk embedding"
+    );
+    Ok(crate::embeddings::usable_vector(&embedding).then_some(embedding))
 }
 
 pub(crate) fn prepare_text_chunks(
@@ -761,8 +762,8 @@ const BACKFILL_BATCH: i64 = 128;
 /// Drain one batch of the repo's Tier-2 embedding backlog: embed each UNIQUE
 /// pending content once and fan the vector out to matching unlocked chunks.
 /// A zero update count ends this worker even if locked rows remain pending.
-/// The daemon checks for remaining work on its next tick. Spec: Muninn.IndexFsm
-/// .EmbedStep (Pending → Embedded; only ever advances pending chunks).
+/// The daemon checks again on its next tick. Muninn.IndexFsm.ChunkRepair
+/// includes invalid embedded claims and resolves signal-free input as absent.
 pub async fn backfill_once(
     client: &mut Client,
     repo_id: Uuid,
@@ -781,12 +782,7 @@ pub async fn backfill_once(
     );
     let mut valid = Vec::with_capacity(groups.len());
     for ((hash, content), emb) in groups.into_iter().zip(embeddings) {
-        anyhow::ensure!(
-            emb.is_empty() || emb.len() == expected_dim,
-            "backfill embedding dimension {} != {expected_dim} in family {repo_id}",
-            emb.len()
-        );
-        let vector = crate::embeddings::usable_vector(&emb).then_some(emb);
+        let vector = chunk_vector(emb, expected_dim)?;
         valid.push((hash, content, vector));
     }
     Ok(crate::store::set_embeddings_for_contents(client, repo_id, valid).await? as usize)

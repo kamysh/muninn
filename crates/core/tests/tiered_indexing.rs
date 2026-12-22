@@ -343,3 +343,91 @@ async fn backfill_dedups_identical_content() {
         std::panic::resume_unwind(panic);
     }
 }
+
+#[tokio::test]
+async fn invalid_claims_are_repaired_without_retrying_signal_free_text() -> anyhow::Result<()> {
+    let mut client = connect().await;
+    let repo = store::register_repo(
+        &mut client,
+        &format!("/tmp/repair-{}", Uuid::new_v4()),
+        "repair",
+        TEST_DIM,
+    )
+    .await?;
+    let id = repo.id;
+    let outcome = AssertUnwindSafe(async {
+        let table = chunks_ref(id);
+        let mut sample = pending_chunk(id, "empty.txt", "unrepresentable");
+        sample.embedding_state = EmbeddingState::Embedded;
+        assert!(store::upsert_chunk(&client, &sample).await.is_err());
+        sample.embedding = Some(vec![0.; TEST_DIM]);
+        assert!(store::upsert_chunk(&client, &sample).await.is_err());
+        assert!(read_chunks(&client, id).await.is_empty());
+        for (file, content) in [
+            ("a.txt", "recoverable"),
+            ("b.txt", "unrepresentable"),
+            ("c.txt", "unrepresentable"),
+        ] {
+            store::upsert_chunk(&client, &pending_chunk(id, file, content)).await?;
+        }
+        // Simulate old records. One missing vector and two zero vectors,
+        // including a duplicate whose legacy hash is missing.
+        client
+            .execute(
+                &format!(
+                    "UPDATE {table} SET embedding_state='embedded',
+           embedding=CASE WHEN file_path='a.txt' THEN NULL ELSE $1::public.vector END,
+           content_hash=CASE WHEN file_path='c.txt' THEN NULL ELSE content_hash END"
+                ),
+                &[&pgvector::Vector::from(vec![0.; TEST_DIM])],
+            )
+            .await?;
+        assert!(store::has_pending_embeddings(&client, id).await?);
+        assert_eq!(
+            store::pending_content_groups(&client, id, 10).await?.len(),
+            2
+        );
+        assert!(
+            backfill_once(&mut client, id, &StubEmbedder { dim: 1 }, TEST_DIM)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store::pending_content_groups(&client, id, 10).await?.len(),
+            2
+        );
+
+        struct Mixed;
+        impl EmbeddingBackend for Mixed {
+            fn embed<'a>(
+                &'a self,
+                texts: &'a [String],
+            ) -> muninn_core::embeddings::EmbedFuture<'a> {
+                Box::pin(async move {
+                    Ok(texts
+                        .iter()
+                        .map(|t| vec![if t == "recoverable" { 1. } else { 0. }; TEST_DIM])
+                        .collect())
+                })
+            }
+        }
+        assert_eq!(backfill_once(&mut client, id, &Mixed, TEST_DIM).await?, 3);
+        let rows = read_chunks(&client, id).await;
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let usable = row.file_path == "a.txt";
+            assert_eq!(row.has_embedding, usable);
+            assert_eq!(
+                row.embedding_state,
+                if usable { "embedded" } else { "absent" }
+            );
+        }
+        assert!(!store::has_pending_embeddings(&client, id).await?);
+        assert_eq!(backfill_once(&mut client, id, &Mixed, TEST_DIM).await?, 0);
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    store::delete_repo(&mut client, id).await?;
+    outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}

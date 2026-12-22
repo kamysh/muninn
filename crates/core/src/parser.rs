@@ -3,6 +3,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 mod agda;
+pub(crate) mod projection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Language {
@@ -713,7 +714,8 @@ pub fn chunk_file(
     max_chars: usize,
 ) -> Vec<crate::types::Chunk> {
     use uuid::Uuid;
-    let lines: Vec<&str> = source.lines().collect();
+    let projected = projection::project(source);
+    let lines: Vec<&str> = projected.lines().collect();
     let mut chunks = Vec::new();
 
     if lines.is_empty() {
@@ -825,6 +827,9 @@ pub fn chunk_file(
         }
 
         let full_content: String = span.join("\n");
+        if full_content.trim().is_empty() {
+            continue;
+        }
         if full_content.len() <= max_chars {
             chunks.push(crate::types::Chunk {
                 id: Uuid::new_v4(),
