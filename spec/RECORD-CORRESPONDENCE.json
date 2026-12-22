@@ -23,10 +23,10 @@
         "crates/core/src/store.rs:200",
         "crates/core/src/store.rs:300",
         "crates/core/src/store.rs:358",
-        "crates/core/src/store.rs:610",
-        "crates/core/src/store.rs:625",
-        "crates/core/src/store.rs:636",
-        "crates/core/src/store.rs:647"
+        "crates/core/src/store.rs:632",
+        "crates/core/src/store.rs:647",
+        "crates/core/src/store.rs:658",
+        "crates/core/src/store.rs:669"
       ]
     },
     "creationIntent": {
@@ -75,7 +75,7 @@
         "crates/core/src/worktrees/mod.rs:560",
         "crates/core/src/worktrees/mod.rs:573",
         "crates/core/src/worktrees/mod.rs:595",
-        "crates/core/src/worktrees/mod.rs:1409"
+        "crates/core/src/worktrees/mod.rs:1416"
       ]
     },
     "fileVersion": {
@@ -84,10 +84,10 @@
       "sites": [
         "crates/core/src/family_policy/store.rs:403",
         "crates/core/src/store.rs:215",
-        "crates/core/src/worktrees/mod.rs:1519",
-        "crates/core/src/worktrees/mod.rs:1723",
-        "crates/core/src/worktrees/prepared.rs:212",
-        "crates/core/src/worktrees/prepared.rs:218"
+        "crates/core/src/worktrees/mod.rs:1526",
+        "crates/core/src/worktrees/mod.rs:1733",
+        "crates/core/src/worktrees/prepared.rs:213",
+        "crates/core/src/worktrees/prepared.rs:219"
       ]
     },
     "baseBinding": {
@@ -116,12 +116,12 @@
         "crates/core/src/cleanup.rs:81",
         "crates/core/src/family_policy/store.rs:404",
         "crates/core/src/store.rs:216",
-        "crates/core/src/store.rs:389",
-        "crates/core/src/store.rs:435",
-        "crates/core/src/store.rs:516",
-        "crates/core/src/store.rs:532",
-        "crates/core/src/worktrees/mod.rs:1390",
-        "crates/core/src/worktrees/prepared.rs:235"
+        "crates/core/src/store.rs:401",
+        "crates/core/src/store.rs:447",
+        "crates/core/src/store.rs:538",
+        "crates/core/src/store.rs:554",
+        "crates/core/src/worktrees/mod.rs:1397",
+        "crates/core/src/worktrees/prepared.rs:236"
       ]
     },
     "posting": {
@@ -150,8 +150,8 @@
       "sites": [
         "crates/core/src/family_policy/store.rs:401",
         "crates/core/src/worktrees/mod.rs:549",
-        "crates/core/src/worktrees/mod.rs:1488",
-        "crates/core/src/worktrees/mod.rs:1496"
+        "crates/core/src/worktrees/mod.rs:1495",
+        "crates/core/src/worktrees/mod.rs:1503"
       ]
     },
     "structuralSnapshot": {
@@ -160,7 +160,7 @@
       "sites": [
         "crates/core/src/family_policy/store.rs:400",
         "crates/core/src/worktrees/mod.rs:544",
-        "crates/core/src/worktrees/mod.rs:1396"
+        "crates/core/src/worktrees/mod.rs:1403"
       ]
     },
     "note": {
@@ -207,9 +207,9 @@
         "crates/core/src/owned_control.rs:44",
         "crates/core/src/store.rs:219",
         "crates/core/src/worktrees/mod.rs:556",
-        "crates/core/src/worktrees/mod.rs:1403",
+        "crates/core/src/worktrees/mod.rs:1410",
         "crates/core/src/worktrees/prepared.rs:116",
-        "crates/core/src/worktrees/prepared.rs:262"
+        "crates/core/src/worktrees/prepared.rs:263"
       ]
     },
     "acceptedWork": {
@@ -811,46 +811,46 @@
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 389,
+      "line": 401,
       "table": "chunks",
       "template": "table"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 435,
+      "line": 447,
       "table": "chunks",
       "template": "table"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 516,
+      "line": 538,
       "table": "chunks",
       "template": "table"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 532,
+      "line": 554,
       "table": "chunks",
       "template": "table"
     },
     {
       "file": "crates/core/src/store.rs",
-      "line": 610,
-      "table": "repos"
-    },
-    {
-      "file": "crates/core/src/store.rs",
-      "line": 625,
-      "table": "repos"
-    },
-    {
-      "file": "crates/core/src/store.rs",
-      "line": 636,
+      "line": 632,
       "table": "repos"
     },
     {
       "file": "crates/core/src/store.rs",
       "line": 647,
+      "table": "repos"
+    },
+    {
+      "file": "crates/core/src/store.rs",
+      "line": 658,
+      "table": "repos"
+    },
+    {
+      "file": "crates/core/src/store.rs",
+      "line": 669,
       "table": "repos"
     },
     {
@@ -909,49 +909,49 @@
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1390,
+      "line": 1397,
       "table": "chunks",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1396,
+      "line": 1403,
       "table": "checkout_structural_snapshots",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1403,
+      "line": 1410,
       "table": "checkout_prepared_files",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1409,
+      "line": 1416,
       "table": "checkouts",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1488,
+      "line": 1495,
       "table": "checkout_file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1496,
+      "line": 1503,
       "table": "checkout_file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1519,
+      "line": 1526,
       "table": "file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/mod.rs",
-      "line": 1723,
+      "line": 1733,
       "table": "file_analysis_cache",
       "template": "s"
     },
@@ -963,25 +963,25 @@
     },
     {
       "file": "crates/core/src/worktrees/prepared.rs",
-      "line": 212,
+      "line": 213,
       "table": "file_versions",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/prepared.rs",
-      "line": 218,
+      "line": 219,
       "table": "file_content_cache",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/prepared.rs",
-      "line": 235,
+      "line": 236,
       "table": "chunks",
       "template": "s"
     },
     {
       "file": "crates/core/src/worktrees/prepared.rs",
-      "line": 262,
+      "line": 263,
       "table": "checkout_prepared_files",
       "template": "s"
     },

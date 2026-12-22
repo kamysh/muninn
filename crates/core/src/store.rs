@@ -378,6 +378,18 @@ pub async fn upsert_chunk(client: &Client, chunk: &Chunk) -> Result<Uuid> {
         "chunk content must not be empty (ValidChunk invariant)"
     );
 
+    anyhow::ensure!(
+        match (chunk.embedding_state, chunk.embedding.as_deref()) {
+            (crate::types::EmbeddingState::Embedded, Some(v)) =>
+                crate::embeddings::usable_vector(v),
+            (
+                crate::types::EmbeddingState::Pending | crate::types::EmbeddingState::Absent,
+                None,
+            ) => true,
+            _ => false,
+        },
+        "chunk state and embedding disagree or vector is unusable"
+    );
     let table = chunks_ref(chunk.repo_id);
     let embedding: Option<Vector> = chunk
         .embedding
@@ -439,10 +451,12 @@ pub async fn delete_file_chunks(client: &Client, repo_id: Uuid, file_path: &str)
     Ok(())
 }
 
-/// Distinct (content_hash, representative content) for the repo's chunks still
-/// awaiting embedding (`embedding_state = 'pending'`). One row per unique
-/// content_hash so the daemon embeds each unique content only once. Spec:
-/// Muninn.IndexFsm.EmbedStep (the backfill source set).
+// Muninn.IndexFsm.ChunkRepair. Keep the partial-index predicate intact:
+// even a family with no pending work should not scan all its vectors.
+pub(crate) const NEEDS_VECTOR: &str = "embedding_state <> 'absent' AND
+    (embedding_state='embedded' AND embedding IS NOT NULL AND public.vector_norm(embedding)>0) IS NOT TRUE";
+
+/// Group by exact input as well as hash. Legacy rows may lack a hash.
 pub async fn pending_content_groups(
     client: &Client,
     repo_id: Uuid,
@@ -452,10 +466,10 @@ pub async fn pending_content_groups(
     let rows = client
         .query(
             &format!(
-                r#"SELECT DISTINCT ON (content_hash, content) content_hash, content
+                r#"SELECT DISTINCT COALESCE(content_hash, sha256(convert_to(content,'UTF8'))) AS hash, content
                    FROM {table}
-                   WHERE embedding_state = 'pending' AND content_hash IS NOT NULL
-                   ORDER BY content_hash, content
+                   WHERE {NEEDS_VECTOR}
+                   ORDER BY hash, content
                    LIMIT $1"#
             ),
             &[&limit],
@@ -467,11 +481,13 @@ pub async fn pending_content_groups(
         .collect())
 }
 
+// EXISTS can favor a sequential scan on a nearly complete index. Count the
+// exceptions so PostgreSQL can use chunks_unusable_idx even on an idle tick.
 pub async fn has_pending_embeddings(client: &Client, repo_id: Uuid) -> Result<bool> {
     Ok(client
         .query_one(
             &format!(
-                "SELECT EXISTS(SELECT FROM {} WHERE embedding_state='pending')
+                "SELECT (SELECT COUNT(*) > 0 FROM {} WHERE {NEEDS_VECTOR})
                  OR EXISTS(SELECT FROM public.knowledge k JOIN public.repos r ON r.id=k.family_id
                     WHERE k.family_id=$1 AND k.embedding IS NULL AND r.family_key IS NOT NULL
                     AND r.indexing_enabled_at IS NOT NULL AND NOT r.paused AND r.retired_at IS NULL)",
@@ -499,18 +515,24 @@ pub(crate) async fn set_embeddings_for_contents(
     for (hash, text, embedding) in contents {
         hashes.push(hash);
         texts.push(text);
+        anyhow::ensure!(
+            embedding
+                .as_deref()
+                .is_none_or(crate::embeddings::usable_vector),
+            "unusable backfill vector"
+        );
         vectors.push(embedding.map(Vector::from));
     }
     let n = client
         .execute(
             &format!(
                 "WITH locked AS (
-                     SELECT c.id, incoming.embedding
+                     SELECT c.id, incoming.vec AS embedding
                      FROM {table} AS c
                      JOIN unnest($1::bytea[], $2::text[], $3::public.vector[])
-                        AS incoming(hash, content, embedding)
-                       ON c.content_hash = incoming.hash AND c.content = incoming.content
-                     WHERE c.embedding_state = 'pending'
+                        AS incoming(hash, content, vec)
+                       ON COALESCE(c.content_hash, sha256(convert_to(c.content,'UTF8'))) = incoming.hash AND c.content = incoming.content
+                     WHERE {NEEDS_VECTOR}
                      FOR UPDATE OF c SKIP LOCKED
                  )
                  UPDATE {table} AS c

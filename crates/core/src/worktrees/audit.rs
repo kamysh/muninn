@@ -159,6 +159,7 @@ impl Checkout {
         };
         let scope = Sha256::new()
             .chain_update(b"muninn-audit-v1")
+            .chain_update(super::PROJECTED_REVISION)
             .chain_update(ANALYSIS_REVISION)
             .chain_update(target.family.as_bytes())
             .chain_update(target.checkout.as_bytes())

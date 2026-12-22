@@ -1,6 +1,6 @@
 mod fusion;
 use super::{schema, CheckoutCoverage, Target};
-use crate::{search::MAX_LIMIT, types::*};
+use crate::{search::MAX_LIMIT, store::NEEDS_VECTOR, types::*};
 use anyhow::{ensure, Result};
 use pgvector::Vector;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -382,7 +382,7 @@ async fn vector_candidates(
     // toasted embedding once for its norm and again for its distance.
     let sql = format!(
         "WITH {inventory}, scored AS MATERIALIZED (
-        SELECT c.id,c.embedding_state='pending' AS pending,
+        SELECT c.id,(bad.id IS NOT NULL AND c.embedding_state <> 'absent') AS pending,
             CASE WHEN bad.id IS NULL THEN 1::float8-(embedding <=> $2) END AS cosine
         FROM (SELECT id,embedding_state,embedding FROM {s}.chunks WHERE {eligible}) c
         LEFT JOIN (
@@ -436,7 +436,7 @@ async fn semantic_snapshot(
                   (embedding_state='embedded' AND embedding IS NOT NULL
                    AND public.vector_norm(embedding)>0) IS NOT TRUE) AS unusable,
                (SELECT count(*) FROM {s}.chunks WHERE {eligible} AND
-                  embedding_state='pending') AS pending",
+                  {NEEDS_VECTOR}) AS pending",
             scope.inventory(&s, "$2")
         );
         let count = tx

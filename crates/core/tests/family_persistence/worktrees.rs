@@ -891,6 +891,26 @@ pub(super) async fn verify(target: &Target, client: &mut Client, parent: &Path) 
     let (restored, _, _) =
         worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
     assert_eq!(original, ids_scores(&restored));
+    // A legacy zero is outstanding even with no ordinary pending rows.
+    writer
+        .execute(&alter, &[&pgvector::Vector::from(vec![0.; 32]), &changed])
+        .await?;
+    assert!(store::has_pending_embeddings(client, repo.id).await?);
+    for exact in [true, false] {
+        let (hits, coverage, _) =
+            worktrees::semantic_search_report(client, &t1, &query, 100, exact).await?;
+        assert_eq!(coverage.pending, 1);
+        assert!(!coverage.complete);
+        assert!(hits.iter().all(|(hit, _)| hit.chunk.id != changed));
+    }
+    assert_eq!(
+        pipeline::backfill_once(client, repo.id, embedder.as_ref(), 32).await?,
+        1
+    );
+    let (repaired, coverage, _) =
+        worktrees::semantic_search_report(client, &t1, &query, 100, true).await?;
+    assert!(coverage.complete);
+    assert_eq!(original, ids_scores(&repaired));
     let semantic = worktrees::semantic_search(client, &t1, &vector, 100).await?;
     assert!(!semantic.is_empty());
     assert!(semantic

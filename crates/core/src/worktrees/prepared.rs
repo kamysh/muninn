@@ -203,7 +203,8 @@ async fn prepare_file(
             &target.root.join(&file.path).to_string_lossy().into_owned(),
         ];
         let vectors: HashMap<String, Vector> = tx.query(
-            &format!("SELECT content,embedding FROM {s}.chunks WHERE file_path=ANY($1) AND embedding IS NOT NULL"),
+            &format!("SELECT content,embedding FROM {s}.chunks WHERE file_path=ANY($1)
+                AND embedding_state='embedded' AND embedding IS NOT NULL AND public.vector_norm(embedding)>0"),
             &[&&paths[..]],
         ).await?.into_iter().map(|row| (row.get(0), row.get(1))).collect();
         let version = Uuid::new_v4();

@@ -733,6 +733,7 @@ async fn reconcile_family_targets(
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SourceFile {
+    projected: bool,
     path: String,
     // An inherited published version needs no filesystem content read.
     #[serde(skip)]
@@ -743,8 +744,12 @@ struct SourceFile {
     language: Option<parser::Language>,
 }
 
+const PROJECTED_REVISION: &str = "search-projection-1";
 impl SourceFile {
     fn chunk_revision(&self) -> Option<&'static str> {
+        if self.projected {
+            return Some(PROJECTED_REVISION);
+        }
         match self.language.filter(|_| self.structured)? {
             parser::Language::Agda => Some(ANALYSIS_REVISION),
             _ => Some(DEFAULT_CHUNK_REVISION),
@@ -1021,6 +1026,7 @@ fn scan_changed_file(
     };
     let path = key;
     Ok(Some(SourceFile {
+        projected: parser::projection::changes(&source),
         path: path.to_owned(),
         language: parser::Language::detect_source(path, &source),
         hash: content_sha256(&source),
@@ -1183,7 +1189,7 @@ async fn reconcile_checkout_pass(
         let ids: Vec<Uuid> = previous.values().copied().collect();
         for row in tx.query(
             &format!("SELECT v.id,v.path,v.content_hash,v.tier,octet_length(c.source)::bigint,
-                CASE WHEN v.chunk_revision IS NOT NULL THEN split_part(c.source, chr(10), 1) END
+                CASE WHEN v.chunk_revision IS NOT NULL THEN split_part(c.source, chr(10), 1) END, v.chunk_revision
                 FROM {s}.file_versions v LEFT JOIN {s}.file_content_cache c ON c.file_version=v.id WHERE v.id=ANY($1)"),
             &[&ids],
         ).await? {
@@ -1195,6 +1201,7 @@ async fn reconcile_checkout_pass(
                 break;
             }
             inherited.insert(path.clone(), SourceFile {
+                projected: row.get::<_,Option<&str>>(6)==Some(PROJECTED_REVISION),
                 language: parser::Language::detect_source(
                     &path, row.get::<_, Option<&str>>(5).unwrap_or_default(),
                 ),
@@ -1637,7 +1644,10 @@ async fn prepare_graph(
     let mut module_ids = BTreeSet::new();
     let mut ranges: HashMap<(String, u32), Uuid> = HashMap::new();
     for file in files {
-        let (Some(lang), Some(revision)) = (file.language, file.chunk_revision()) else {
+        let (Some(lang), Some(revision)) = (
+            file.language.filter(|_| file.structured),
+            file.chunk_revision(),
+        ) else {
             continue;
         };
         let version = desired[&file.path];
