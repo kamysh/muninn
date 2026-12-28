@@ -174,6 +174,7 @@ controlCoverage initializeMcp protocol = sourceRecorded (site mcpProtocol "admit
 controlCoverage listTools input = sourceRecorded (site mcpProtocol "admit")
 controlCoverage notification input = sourceRecorded (site mcpProtocol "admit")
 controlCoverage openEditor (editor , location) = sourceRecorded (editorSite editor)
+controlCoverage manageReminder input = sourceRecorded (site cliMain "main")
 controlCoverage interrupt input = sourceRecorded (site cliMain "run_foreground_index")
 
 coverage : Request → Coverage

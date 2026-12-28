@@ -5,14 +5,40 @@ description: Search indexed code and repository knowledge with Muninn, or config
 
 # Muninn
 
-Muninn saves exploration by finding relevant code and recorded repository
-knowledge. Use it when the location is unknown, a question spans files, or code
-relationships help. Read the returned source ranges and judge their relevance.
-Direct reads and `rg` are useful when the file/target is known, for literal text,
-or when index results are missing or stale. Explain consequential index misses.
-A reminder invites this judgment; it does not enforce a tool call or a
-hook-generated rating, require writeback on every task, or authorize
-configuration changes.
+At startup, on resume and after compaction, identify gaps that repository
+search or notes could fill before repeating earlier work. When you know the
+behavior you need but not where it lives, start with a focused search in the
+actual checkout. Read the returned source ranges, check relevance, and refine
+the query if needed. Use direct reads and `rg` for known targets, literal text
+and checking the current source. Explain consequential index misses.
+
+Use judgment about when to search or preserve findings. The reminder sets
+no per-turn quota and grants no permission to change indexing policy.
+
+## First explicit use
+
+On the first explicit invocation of this skill in a session, check the
+active client's SessionStart reminder. Skip setup on implicit selection.
+Choose `codex` or `claude` for CLIENT.
+
+```sh
+muninn integration check --client CLIENT --json
+```
+
+- If `configured`, continue silently. If `changes_available`, explain the
+  listed changes and offer to install or refresh the reminder. Only after
+  approval for those changes, run
+  `muninn integration install --client CLIENT --expect PLAN --json`
+  with the returned `plan`, then verify with the read-only check.
+  If `review_codex_hook` is true, direct the user to review it in `/hooks`.
+- For a conflict, a changed plan, or an unavailable command, leave settings
+  alone and report the issue briefly. Continue the task even when setup is
+  pending or declined. Avoid repeated offers in the same session.
+
+The CLI embeds the reminder templates. MCP registration, permissions and
+hook trust remain separate. For an explicit removal request, preview
+`muninn integration uninstall --client CLIENT --dry-run --json` and apply
+the approved plan with `--expect PLAN` in place of `--dry-run`.
 
 ## Explain retrieval to the user
 
@@ -43,8 +69,10 @@ Git and database registration resolve the target.
 | Previously curated repository notes | `search_knowledge` |
 
 The first three accept `query`, `repo` or `cwd`, and optional `limit` (default 10).
-Structural search accepts `symbol`, `repo` or `cwd`, and `relation`: `callers`,
-`callees`, `defines`, `imports`, `inheritors`, or `inherits`.
+Structural search accepts `symbol`, `repo` or `cwd`, and `relation`.
+Use `definition` for an exact symbol name. Other relations include `callers`,
+`callees`, `defines`, `imports`, `imported_by`, `inheritors` and `inherits`.
+For pending searches, pass the returned `operation_id` to `continue_request`.
 Scores rank results; they are not relevance percentages.
 
 Structural results are name-based candidates, not compiler-verified bindings.
@@ -169,8 +197,9 @@ inspect/check/preflight do not. Users do not need a separate migration script.
 
 Record stable, non-obvious repository facts that save future exploration using
 `record_knowledge`; retrieve them with `search_knowledge` or `list_knowledge`.
-Knowledge tools currently use an exact `repo` path string, not worktree/family
-resolution. Use the established repository key (usually the main checkout path)
-for shared notes, and explicitly describe any branch-specific applicability.
-Do not silently create a separate note collection for each temporary worktree.
+Pass the actual checkout path in `repo`. For registered families, notes are
+shared by default. Choose `scope: "checkout"` for a note specific to one
+worktree. For legacy unregistered paths, use the established exact path key.
+Describe any branch-specific limits explicitly.
+
 Mimir is useful for durable lessons about approaches and prior decisions.

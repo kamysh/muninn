@@ -224,8 +224,16 @@ record NotificationInput : Set where
   field method : String
         parametersJson : String
 
+-- Local client settings never enter the database operation dispatcher.
+data ReminderClient : Set where
+  codexClient claudeClient : ReminderClient
+
+data ReminderAction : Set where
+  checkReminder : ReminderAction
+  installReminder uninstallReminder : Bool → Maybe String → ReminderAction
+
 data Control : Set where
-  startup shutdown help version initializeMcp listTools notification openEditor interrupt : Control
+  startup shutdown help version initializeMcp listTools manageReminder notification openEditor interrupt : Control
 
 ControlInput : Control → Set
 ControlInput startup = Binary
@@ -236,6 +244,7 @@ ControlInput initializeMcp = String
 ControlInput listTools = ⊤
 ControlInput notification = NotificationInput
 ControlInput openEditor = Editor × Maybe Locator
+ControlInput manageReminder = ReminderClient × ReminderAction
 ControlInput interrupt = OperationId
 
 -- Local editing cannot carry an arbitrary database script. Effectful Save,

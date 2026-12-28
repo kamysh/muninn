@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/indexer", "crates/mcp", "crates/cli"]
+members = ["crates/agent-integration", "crates/core", "crates/indexer", "crates/mcp", "crates/cli"]
 resolver = "2"
 
 [workspace.dependencies]

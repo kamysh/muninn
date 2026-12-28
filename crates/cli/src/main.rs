@@ -21,6 +21,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Manage the local SessionStart reminder for Codex or Claude Code offline.
+    Integration {
+        #[command(subcommand)]
+        action: agent_integration::Command,
+    },
     /// Bootstrap the global config (~/.config/muninn/config.toml) and run migrations
     Init {
         /// Initial key=value settings (non-interactive); omit to open the TUI
@@ -409,6 +414,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Family TUI/JSON routes MUST return before legacy migration/indexing startup.
     match &cli.command {
+        Commands::Integration { action } => return action.run(agent_integration::App::Muninn),
         Commands::Start { path, json, input } => {
             if !*json {
                 eprintln!("Starting indexing for {}…", path.display());
@@ -543,7 +549,8 @@ async fn main() -> anyhow::Result<()> {
     };
     let action = async {
         match cli.command {
-            Commands::Config { .. }
+            Commands::Integration { .. }
+            | Commands::Config { .. }
             | Commands::Preflight { .. }
             | Commands::Start { .. }
             | Commands::Add { .. } => {

@@ -4,6 +4,15 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.3.0 native client reminders
+
+Replace the three binaries together, restart the watcher and reconnect MCP
+clients as described below. This release adds no schema, model or index format
+changes over 2.2.0. Install the matching skill and follow
+[SessionStart setup](claude-code-setup/INSTALL.md#install-the-startup-reminder).
+Check each client's existing reminder before making changes. No separate
+script or global guidance block is required.
+
 ## Muninn 2.2.0 search recovery and ranking
 
 Replace all three binaries together, restart the watcher and reconnect MCP

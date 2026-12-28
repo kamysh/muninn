@@ -5,8 +5,8 @@
       "status": "mapped",
       "realization": "repos",
       "sites": [
-        "crates/cli/src/main.rs:558",
-        "crates/cli/src/main.rs:582",
+        "crates/cli/src/main.rs:565",
+        "crates/cli/src/main.rs:589",
         "crates/core/src/family_policy/registration.rs:252",
         "crates/core/src/family_policy/start.rs:97",
         "crates/core/src/family_policy/store.rs:321",
@@ -351,12 +351,12 @@
   "sites": [
     {
       "file": "crates/cli/src/main.rs",
-      "line": 558,
+      "line": 565,
       "table": "repos"
     },
     {
       "file": "crates/cli/src/main.rs",
-      "line": 582,
+      "line": 589,
       "table": "repos"
     },
     {

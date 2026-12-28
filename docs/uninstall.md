@@ -64,10 +64,19 @@ codex mcp remove muninn
 claude mcp remove --scope user muninn
 ```
 
-Reconnect/reload the affected client so old MCP processes are no longer running.
-Remove only the Muninn skill, instruction section and optional reminder hooks.
-Preserve other tools, shared-hook behavior and permissions. See
-[Agent setup](claude-code-setup/INSTALL.md) for the possible skill locations.
+Before removing the binary, preview removal of Muninn's SessionStart guidance
+for each affected client. Use `--client claude` for Claude Code.
+
+```sh
+muninn integration uninstall --client codex --dry-run --json
+# After review, replace PLAN with the returned plan.
+muninn integration uninstall --client codex --expect PLAN
+```
+
+A combined hook keeps Mimir's reminder. Remove the installed Muninn skill
+and any obsolete Muninn instruction section. Preserve unrelated settings
+and permissions. See [Agent setup](claude-code-setup/INSTALL.md) for the
+skill locations. Reconnect each client to retire the old MCP processes.
 
 ## Stop and remove the service
 
