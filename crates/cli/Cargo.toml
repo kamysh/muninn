@@ -1,6 +1,6 @@
 [package]
 name = "muninn"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 
 [[bin]]
@@ -8,6 +8,7 @@ name = "muninn"
 path = "src/main.rs"
 
 [dependencies]
+agent-integration = { path = "../agent-integration" }
 muninn-core = { path = "../core" }
 clap = { workspace = true }
 anyhow = { workspace = true }

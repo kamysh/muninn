@@ -20,7 +20,7 @@ existing connection settings and credentials. Do not print secrets into reports.
   when the user deliberately chooses to assemble the prerequisites.
 - **Agent integration only:** use [Agent setup](docs/claude-code-setup/INSTALL.md).
 
-These are 2.2.0 instructions. Use the matching v2.2.0 release binaries or build from this source checkout. Never silently
+These are 2.3.0 instructions. Use the matching v2.3.0 release binaries or build from this source checkout. Never silently
 install an older archive for this flow.
 
 ## Agree on consequential setup choices
@@ -79,8 +79,8 @@ name or port conflict.
    for unattended Codex installations and upgrades, and the
    [purpose-focused reminder](docs/claude-code-setup/INSTALL.md#install-the-startup-reminder)
    in the proposed setup: choose Muninn-only or combined Mimir/Muninn wording
-   according to the installed tools. Merge guidance rather than replacing whole
-   settings files. Verify startup, resume and post-compaction delivery, including
+   using `muninn integration check --client CLIENT --json`. Apply approved
+   changes with the native installer. Keep guidance in the skill. Verify startup, resume and post-compaction delivery, including
    Codex hook review. The reminder supports informed tool choice; it does not
    require a search before every action, a hook-generated score or a writeback
    each turn. The skill asks the agent to give the user a brief 0–5 usefulness

@@ -19,6 +19,8 @@ jobs:
         # The disposable-database integration suite (crates/core/tests) needs
         # the postgres-ai harness and runs locally via muninn-setup/test-all.sh.
         run: nix develop --command cargo test --workspace --lib --bins
+      - name: Offline client integration tests
+        run: nix develop --command cargo test -p muninn --test agent_integration
       - name: Agda aggregate and reader topics
         run: nix develop --command python3 scripts/check_reader_spec.py
       - name: Catalog checkers

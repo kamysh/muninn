@@ -8,14 +8,15 @@ Codex and [settings.json](settings.json) for Claude Code.
 
 ## Obtain the installation files
 
-If you installed release binaries without a source checkout, download the matching
-installation files before using the relative paths below:
+For a local build, use the checkout that produced the installed binaries.
+Once v2.3.0 is published, use the following commands to obtain the matching
+files for release binaries.
 
 ```sh
 mkdir -p "$HOME/.local/share/muninn"
-curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.2.0.tar.gz \
+curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.0.tar.gz \
   | tar -xz -C "$HOME/.local/share/muninn"
-cd "$HOME/.local/share/muninn/muninn-2.2.0"
+cd "$HOME/.local/share/muninn/muninn-2.3.0"
 ```
 
 If you already have that checkout, change to its root instead. This downloads
@@ -164,12 +165,12 @@ If a registration already exists, compare its executable path and intended scope
 do not add a duplicate or overwrite unrelated settings. In either client the
 process must see the correct global Muninn configuration and database credentials.
 
-## Install the skill and global guidance
+## Install the skill
 
-| Client | User skill location for a new setup | Global instructions |
-| --- | --- | --- |
-| Codex | `~/.agents/skills/muninn/SKILL.md` | `~/.codex/AGENTS.md` (or the installation's configured Codex home) |
-| Claude Code | `~/.claude/skills/muninn/SKILL.md` | `~/.claude/CLAUDE.md` |
+| Client | User skill location for a new setup |
+| --- | --- |
+| Codex | `~/.agents/skills/muninn/SKILL.md` |
+| Claude Code | `~/.claude/skills/muninn/SKILL.md` |
 
 Current Codex documentation uses `~/.agents/skills`. Some existing installations,
 including the maintainer's setup, discover `~/.codex/skills`; update the working
@@ -195,81 +196,58 @@ mkdir -p "$HOME/.claude/skills/muninn"
 cp docs/claude-code-setup/skill/SKILL.md "$HOME/.claude/skills/muninn/SKILL.md"
 ```
 
-Use [CLAUDE.md](CLAUDE.md) here as a short Muninn section for either client's
-global instructions. Merge or replace the existing Muninn section; do not replace
-the entire global file or duplicate equivalent prose.
-
 ## Install the startup reminder
 
-Include this reminder in the standard agent setup. Tool registration alone does
-not explain how search or persistent knowledge can improve the next decision.
-The reminder gives concrete reasons to retrieve earlier reasoning and locate
-relevant implementations before repeating broad exploration. Lifecycle delivery
-restores that guidance when a session starts, resumes or compacts its context.
-Muninn itself still works without a hook; record an intentional omission rather
-than claiming that the complete agent setup was verified.
+This release embeds the reminder templates in the CLI. Install the shared
+skill first. Keep its workflow in `SKILL.md` and one SessionStart hook.
+No global instruction block or Python helper is needed. Back up customized
+skills before merging. Retire duplicate global sections and obsolete setup
+helpers only within the agreed scope. Preserve unrelated client settings.
 
-Choose **one** reusable text:
-
-| Installed tools | Reminder |
-| --- | --- |
-| Muninn | [reminders/muninn.md](reminders/muninn.md) |
-| Muninn and Mimir, with both MCP servers and skills available | [reminders/mimir-muninn.md](reminders/mimir-muninn.md) |
-
-Mimir is optional and separately installed. The combined text explains how prior
-decisions and failed approaches can change today's choices; it does not install
-Mimir or assume that Muninn provides its tools. Both versions explain Muninn's
-value for finding behavior when the implementation's location is unknown.
-
-From the Muninn source root, select the appropriate file:
+On first explicit use (`$muninn` in Codex or `/muninn` in Claude Code), the
+skill checks the active client and offers setup if needed. For direct use,
+select one client and inspect the proposed files before installing.
 
 ```sh
-REMINDER_SOURCE=docs/claude-code-setup/reminders/muninn.md
-# If both tools and skills are installed, use this instead:
-# REMINDER_SOURCE=docs/claude-code-setup/reminders/mimir-muninn.md
+client=codex  # or claude
+muninn integration check --client "$client" --json
+# After review, substitute the plan from check for PLAN.
+muninn integration install --client "$client" --expect PLAN
+muninn integration check --client "$client"
 ```
 
-Review an existing reminder before replacing it. Install the selected text at a
-stable location so the hook keeps working after this source checkout is moved.
-These examples use POSIX shells; adapt paths for a different client config root.
+The offline check reads the user's Codex `hooks.json` or Claude Code
+`settings.json`, respecting `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
+It detects a companion skill under the client's skills directory or, for
+Codex, `~/.agents/skills`. An existing companion hook also counts.
+Installation reuses the existing reminder filename and command. With both
+skills present, either binary can install the combined text. Only the
+reminder is managed. MCP registration, hook trust and tool permissions
+are separate. Review a new Codex hook in `/hooks`.
 
-### Codex reminder
+All three operations accept `--json`. Check returns `configured` or
+`changes_available`. The latter includes a list of changes and an opaque
+`plan`. Both install and uninstall accept `--dry-run` and optional
+`--expect PLAN`. A successful change returns `applied`. A repeated
+uninstall returns `absent`. On a stale plan, custom or duplicate reminder,
+invalid settings or other failure, check the exit status and review the
+error before retrying. If a write fails, inspect both files. Each file is
+replaced atomically and prior files are backed up in a private
+`.session-backup-*` directory under the client configuration directory.
+
+To remove this application's guidance, preview the change first.
 
 ```sh
-mkdir -p "${CODEX_HOME:-$HOME/.codex}"
-cp "$REMINDER_SOURCE" "${CODEX_HOME:-$HOME/.codex}/muninn-reminder.md"
+muninn integration uninstall --client "$client" --dry-run --json
+muninn integration uninstall --client "$client" --expect PLAN
 ```
 
-Merge the `SessionStart` entry from [codex-hooks.json](codex-hooks.json) into
-`${CODEX_HOME:-$HOME/.codex}/hooks.json`. If an equivalent reminder already exists,
-update that entry instead of adding another. Preserve other hooks and settings;
-do not also register the same reminder in inline TOML or a project hook.
-
-Review and trust the new or changed hook through Codex's `/hooks` interface.
-Codex skips untrusted hook definitions; an agent editing JSON or successfully
-running the command does not establish trust. Leave trust records to the client.
-The example has no source filter, so `SessionStart` covers startup, resume,
-clear and post-compaction delivery. See the
-[official Codex hook reference](https://learn.chatgpt.com/docs/hooks).
-
-### Claude Code reminder
-
-```sh
-mkdir -p "$HOME/.claude"
-cp "$REMINDER_SOURCE" "$HOME/.claude/muninn-reminder.md"
-```
-
-Merge only the `SessionStart` entry from [settings.json](settings.json) into
-`~/.claude/settings.json`, replacing an equivalent reminder if present. Its
-unfiltered `SessionStart` also covers startup, resume and compaction. Use
-Claude's `/hooks` interface to inspect the loaded entry, and a fresh session to
-verify the saved setup. See the
-[official Claude hook reference](https://code.claude.com/docs/en/hooks#sessionstart).
-
-The reference file also contains optional prompt/result reminders and tool-allow
-entries. They are not needed for startup delivery: do not copy the whole file
-over existing settings or change permissions as part of installing this reminder.
-The optional PostToolUse example needs `jq` on the hook process's PATH.
+A combined hook keeps the other application's reminder. Removing the last
+reminder removes its action and managed text. Uninstall leaves skills and
+servers installed, so a later explicit invocation can offer setup again.
+Check the actual hook command for the active filename. The hook prints
+guidance on startup, resume and compaction. A file check cannot establish
+delivery or trust.
 
 ### Advisory behavior and existing setups
 
@@ -287,7 +265,7 @@ gates or duplicating a separate Mimir startup reminder; review any overlap.
 ## Verify what actually loaded
 
 1. Verify the installed skill, chosen reminder and merged settings. Parse the JSON
-   and run the reminder command directly as shown below. It should print the
+   and run the active reminder command directly. It should print the
    selected text, exit zero and perform no search or mutation. This checks the
    command, not lifecycle delivery.
 2. Reconnect Muninn through the client's controls, or start a new client session
@@ -319,21 +297,8 @@ gates or duplicating a separate Mimir startup reminder; review any overlap.
    next step in plain language. A client-rendered tool preview may still
    show raw JSON; the guidance controls the agent’s explanation.
 
-Direct command checks, after installing the selected text:
-
-```sh
-# Codex
-printf '%s\n' '{"hook_event_name":"SessionStart","source":"compact"}' |
-  sh -c 'cat "${CODEX_HOME:-$HOME/.codex}/muninn-reminder.md"'
-# Claude Code
-printf '%s\n' '{"hook_event_name":"SessionStart","source":"compact"}' |
-  sh -c 'cat "$HOME/.claude/muninn-reminder.md"'
-```
-
-The commands deliberately ignore event input and print the same guidance for
-each source. Supplying `source: compact` here does **not** exercise compaction
-inside either client. Report lifecycle events and behavioral checks not performed,
-including automatic compaction if only manual compaction was observed.
+Use the command in the selected client settings and the path shown by
+`muninn integration check`. A simulated compact event only tests command output.
 
 Report fresh-process checks separately from behavior in an already-open client.
 Existing MCP processes retain the executable they started with until reconnected.

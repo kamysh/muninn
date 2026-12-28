@@ -140,7 +140,7 @@ Local indexing alone does not make a cloud agent session offline.
 
 ## Start here
 
-This source tree builds **Muninn 2.2.0**. Use three matching binaries when
+This source tree builds **Muninn 2.3.0**. Use three matching binaries when
 installing or upgrading. [Build instructions](docs/development.md#building-and-testing) ·
 [Upgrade guide](docs/upgrading.md)
 
@@ -154,6 +154,10 @@ installing or upgrading. [Build instructions](docs/development.md#building-and-t
 | Upgrade an existing installation | [Upgrading](docs/upgrading.md) |
 | Build, understand the design or contribute | [Development](docs/development.md) |
 | Remove a family or installation | [Uninstalling](docs/uninstall.md) |
+
+Run `muninn integration check --client codex` or `--client claude` to preview
+[SessionStart setup](docs/claude-code-setup/INSTALL.md#install-the-startup-reminder).
+The CLI embeds the reminders and works offline.
 
 ## Everyday commands
 

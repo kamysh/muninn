@@ -1,4 +1,4 @@
-# Get started with Muninn 2.2.0
+# Get started with Muninn 2.3.0
 
 This is the human procedure for a **new installation**. For an existing install,
 start with [Upgrading](upgrading.md); do not create a replacement database.
@@ -62,14 +62,14 @@ Edit the file without overwriting entries for other databases, and run:
 chmod 600 "$HOME/.pgpass"
 ```
 
-From a source checkout, use the setup files at its root. Once v2.2.0 is
+From a source checkout, use the setup files at its root. Once v2.3.0 is
 published, you can also download the matching setup files.
 
 ```sh
 mkdir -p "$HOME/.local/share/muninn"
-curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.2.0.tar.gz \
+curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.0.tar.gz \
   | tar -xz -C "$HOME/.local/share/muninn"
-cd "$HOME/.local/share/muninn/muninn-2.2.0"
+cd "$HOME/.local/share/muninn/muninn-2.3.0"
 ```
 
 From this directory, run the helper after reviewing
@@ -98,7 +98,7 @@ for missing extensions, preload and privilege setup.
 
 For an existing installation, use [Upgrading](upgrading.md) before replacing
 any files. For a new installation, [build this checkout](development.md#building-and-testing)
-or use the release archive once v2.2.0 is published. Run the following in
+or use the release archive once v2.3.0 is published. Run the following in
 a temporary directory. The checksum must pass before extraction.
 
 ```sh
@@ -110,7 +110,7 @@ a temporary directory. The checksum must pass before extraction.
     Darwin-arm64)  TARBALL=muninn-darwin-arm64.tar.gz ;;
     *) echo "See the source-build instructions for this platform" >&2; exit 1 ;;
   esac
-  url="https://github.com/kamysh/muninn/releases/download/v2.2.0"
+  url="https://github.com/kamysh/muninn/releases/download/v2.3.0"
   curl -fL "$url/$TARBALL" -o "$TARBALL"
   curl -fL "$url/$TARBALL.sha256" -o "$TARBALL.sha256"
   case "$(uname -s)" in
@@ -140,7 +140,7 @@ muninn-index --version
 muninn-mcp --version
 ```
 
-All three should report the intended version (2.2.0 for this tree).
+All three should report the intended version (2.3.0 for this tree).
 
 ## 4. Bootstrap the global configuration
 
