@@ -242,19 +242,25 @@ pub async fn watch_repo(
     Ok(())
 }
 
+// notify 6 restarts the shared FSEvents stream for each registration and
+// ignores FSEventStreamStart failures. Register whole trees on macOS.
+const FAMILY_MODE: RecursiveMode = if cfg!(target_os = "macos") {
+    RecursiveMode::Recursive
+} else {
+    RecursiveMode::NonRecursive
+};
+
 // Index selection is independent. Keep the periodic audit authoritative
 // even for generated files explicitly included by a family policy.
 fn watch_directories(root: &std::path::Path) -> impl Iterator<Item = PathBuf> {
     ignore::WalkBuilder::new(root)
+        .max_depth(matches!(FAMILY_MODE, RecursiveMode::Recursive).then_some(0))
         .standard_filters(false)
         .follow_links(false)
         .filter_entry(|entry| {
             entry.depth() == 0
                 || (entry.file_type().is_some_and(|ty| ty.is_dir())
-                    && !matches!(
-                        entry.file_name().to_str(),
-                        Some(".direnv" | "target" | "node_modules")
-                    ))
+                    && !crate::events::pruned_directory(entry.file_name()))
         })
         .build()
         .filter_map(|entry| match entry {
@@ -283,7 +289,13 @@ async fn watch_family(
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<PathBuf>(1024);
     let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut watcher = Subscription::new(&root, RecursiveMode::NonRecursive, tx, overflow.clone());
+    let mut watcher = Subscription::with_pruning(
+        &root,
+        FAMILY_MODE,
+        tx,
+        overflow.clone(),
+        cfg!(target_os = "macos"),
+    );
     let mut watched = std::collections::HashSet::new();
     let mut changed: Option<Vec<PathBuf>> = None;
     let mut cache = std::env::var_os("XDG_CACHE_HOME")
@@ -308,12 +320,19 @@ async fn watch_family(
             let roots = if let Some(git) =
                 muninn_core::repo_resolver::discover_git_checkout(&root).await?
             {
-                muninn_core::repo_resolver::list_git_worktrees(&git.common_dir)
+                let mut paths = muninn_core::repo_resolver::list_git_worktrees(&git.common_dir)
                     .await?
                     .into_iter()
                     .map(|e| e.path)
-                    .chain(std::iter::once(git.common_dir))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                if !matches!(FAMILY_MODE, RecursiveMode::Recursive)
+                    || !paths
+                        .iter()
+                        .any(|p| git.common_dir.starts_with(p) && p.is_dir())
+                {
+                    paths.push(git.common_dir);
+                }
+                paths
             } else {
                 vec![root.clone()]
             };
@@ -383,6 +402,11 @@ async fn watch_family(
         match result {
             Ok((_, skips)) => {
                 lease.recycle();
+                if skips.is_empty()
+                    && (full_audit || changed.as_ref().is_some_and(|paths| !paths.is_empty()))
+                {
+                    tracing::info!(root = %root.display(), watches = watched.len(), full_audit, "family reconciliation completed");
+                }
                 if git_family {
                     audit.completed(full_audit, skips.is_empty(), tokio::time::Instant::now());
                 }
@@ -430,6 +454,55 @@ async fn watch_family(
 mod audit_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "creates and removes 100,000 temporary directories"]
+    async fn hundred_thousand_directories_use_one_watch() -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        // 100 parent directories, each with 999 children.
+        for i in 0..100 {
+            let parent = root.join(i.to_string());
+            std::fs::create_dir(&parent)?;
+            for j in 0..999 {
+                std::fs::create_dir(parent.join(j.to_string()))?;
+            }
+        }
+        let roots = watch_directories(&root).collect::<Vec<_>>();
+        assert_eq!(roots, vec![root.clone()]);
+        let (tx, mut rx) = mpsc::channel(128);
+        let lost = Arc::new(AtomicBool::new(false));
+        let mut sub = Subscription::with_pruning(&root, FAMILY_MODE, tx, lost.clone(), true);
+        sub.watch(&roots[0])?;
+        for relative in ["0/0/first.md", "99/998/last.md"] {
+            let path = root.join(relative);
+            for action in ["create", "edit", "delete"] {
+                if action == "delete" {
+                    std::fs::remove_file(&path)?;
+                } else {
+                    std::fs::write(&path, action)?;
+                }
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        if rx.recv().await.expect("open watcher") == path {
+                            break;
+                        }
+                    }
+                })
+                .await?;
+                // A single write can produce multiple notifications.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                while rx.try_recv().is_ok() {}
+                assert!(!lost.load(Ordering::Acquire));
+                println!("100000 directories, 1 watch: {relative} {action} received");
+            }
+        }
+        drop(sub);
+        tmp.close()?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn directory_watches_stay_inside_physical_sources() {
@@ -446,6 +519,11 @@ mod audit_tests {
         }
         std::os::unix::fs::symlink(outside.path(), root.path().join("alias")).unwrap();
         let dirs: Vec<_> = watch_directories(root.path()).collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(dirs, vec![root.path().to_path_buf()]);
+            assert!(matches!(FAMILY_MODE, RecursiveMode::Recursive));
+            return;
+        }
         assert_eq!(dirs.len(), 5);
         assert!(dirs.contains(&root.path().join("src/nested")));
         assert!(dirs.contains(&root.path().join(".git/refs")));

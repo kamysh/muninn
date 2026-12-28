@@ -4,6 +4,17 @@ Application upgrades update the three Muninn binaries and apply schema changes
 automatically during normal startup/preparation. PostgreSQL or extension upgrades
 are a separate operation with their own compatibility requirements.
 
+## Muninn 2.3.1 macOS file monitoring
+
+The indexer now registers recursive worktree roots on macOS. Earlier
+versions could exceed the FSEvents path limit by registering each directory
+individually. Replace all three binaries, verify they report 2.3.1 and
+restart the loaded agent. Check its output paths and [verify automatic
+updates](get-started.md#verify-automatic-updates). Reconnect MCP clients.
+Existing repository policies, indexes, embeddings and SessionStart
+reminders carry over from 2.3.0. No schema migration or reindex is needed
+for this patch.
+
 ## Muninn 2.3.0 native client reminders
 
 Replace the three binaries together, restart the watcher and reconnect MCP
@@ -156,13 +167,20 @@ systemctl --user is-active muninn-index
 journalctl --user -u muninn-index -n 50 --no-pager
 ```
 
-macOS:
+On macOS, locate the loaded plist and check both log paths before stopping
+the agent. Preserve existing working paths. If either output is missing or
+points to `/dev/null`, follow the [launchd setup](get-started.md#macos-with-launchd)
+to create a private log and set both output keys in the existing plist.
 
 ```sh
+launchctl print "gui/$(id -u)/org.muninn.index" | grep -E 'path =|stdout|stderr'
+plist="$HOME/Library/LaunchAgents/org.muninn.index.plist"  # use the actual loaded path
+plutil -lint "$plist"
 launchctl bootout "gui/$(id -u)/org.muninn.index"
-# Replace binaries, then use the actual installed plist location.
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.muninn.index.plist"
+# Replace binaries, then reload the validated plist.
+launchctl bootstrap "gui/$(id -u)" "$plist"
 launchctl print "gui/$(id -u)/org.muninn.index"
+tail -n 30 "$(plutil -extract StandardErrorPath raw -o - "$plist")"
 ```
 
 For an externally located home, the plist may instead be in `/Library/LaunchAgents`.
