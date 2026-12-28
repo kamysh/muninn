@@ -1,4 +1,4 @@
-# Get started with Muninn 2.3.0
+# Get started with Muninn 2.3.1
 
 This is the human procedure for a **new installation**. For an existing install,
 start with [Upgrading](upgrading.md); do not create a replacement database.
@@ -62,14 +62,14 @@ Edit the file without overwriting entries for other databases, and run:
 chmod 600 "$HOME/.pgpass"
 ```
 
-From a source checkout, use the setup files at its root. Once v2.3.0 is
+From a source checkout, use the setup files at its root. Once v2.3.1 is
 published, you can also download the matching setup files.
 
 ```sh
 mkdir -p "$HOME/.local/share/muninn"
-curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.0.tar.gz \
+curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.1.tar.gz \
   | tar -xz -C "$HOME/.local/share/muninn"
-cd "$HOME/.local/share/muninn/muninn-2.3.0"
+cd "$HOME/.local/share/muninn/muninn-2.3.1"
 ```
 
 From this directory, run the helper after reviewing
@@ -98,7 +98,7 @@ for missing extensions, preload and privilege setup.
 
 For an existing installation, use [Upgrading](upgrading.md) before replacing
 any files. For a new installation, [build this checkout](development.md#building-and-testing)
-or use the release archive once v2.3.0 is published. Run the following in
+or use the release archive once v2.3.1 is published. Run the following in
 a temporary directory. The checksum must pass before extraction.
 
 ```sh
@@ -110,7 +110,7 @@ a temporary directory. The checksum must pass before extraction.
     Darwin-arm64)  TARBALL=muninn-darwin-arm64.tar.gz ;;
     *) echo "See the source-build instructions for this platform" >&2; exit 1 ;;
   esac
-  url="https://github.com/kamysh/muninn/releases/download/v2.3.0"
+  url="https://github.com/kamysh/muninn/releases/download/v2.3.1"
   curl -fL "$url/$TARBALL" -o "$TARBALL"
   curl -fL "$url/$TARBALL.sha256" -o "$TARBALL.sha256"
   case "$(uname -s)" in
@@ -140,7 +140,7 @@ muninn-index --version
 muninn-mcp --version
 ```
 
-All three should report the intended version (2.3.0 for this tree).
+All three should report the intended version (2.3.1 for this tree).
 
 ## 4. Bootstrap the global configuration
 
@@ -204,8 +204,22 @@ the daemon is active.
 
 ### macOS with launchd
 
-Create `~/Library/LaunchAgents/org.muninn.index.plist` with the following content,
-substituting your **absolute** binary path (launchd does not expand `~`):
+Create a private log before loading the agent. Its diagnostics can contain
+repository paths. Choose a persistent, writable directory available at login.
+
+```sh
+log_dir="$HOME/.local/state/muninn"
+mkdir -p "$HOME/Library/LaunchAgents"
+mkdir -p -m 700 "$log_dir"
+(umask 077 && touch "$log_dir/muninn-index.log")
+chmod 600 "$log_dir/muninn-index.log"
+printf '%s\n' "$log_dir/muninn-index.log"
+```
+
+Create `~/Library/LaunchAgents/org.muninn.index.plist` with the following content.
+Use the **absolute** binary path and the printed log path in both output keys.
+launchd does not expand `~` or `$HOME`. Without the output keys, a background
+agent can lose its diagnostics to `/dev/null`.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -219,8 +233,8 @@ substituting your **absolute** binary path (launchd does not expand `~`):
     <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>RUST_LOG</key><string>info</string>
   </dict>
-  <key>StandardOutPath</key><string>/tmp/muninn-index.log</string>
-  <key>StandardErrorPath</key><string>/tmp/muninn-index.log</string>
+  <key>StandardOutPath</key><string>/ABSOLUTE/HOME/.local/state/muninn/muninn-index.log</string>
+  <key>StandardErrorPath</key><string>/ABSOLUTE/HOME/.local/state/muninn/muninn-index.log</string>
 </dict></plist>
 ```
 
@@ -230,12 +244,14 @@ For Nix/Home Manager, this can be `/etc/profiles/per-user/YOUR_USER/bin`.
 Use literal absolute paths in the plist. Keep existing global database,
 credentials, model-cache settings and repository policies.
 
-Create the parent directory first if needed, then:
+Validate and load the agent.
 
 ```sh
 chmod 600 "$HOME/Library/LaunchAgents/org.muninn.index.plist"
+plutil -lint "$HOME/Library/LaunchAgents/org.muninn.index.plist"
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.muninn.index.plist"
 launchctl print "gui/$(id -u)/org.muninn.index"
+tail -n 30 "$log_dir/muninn-index.log"
 ```
 
 For a home on an external volume, this installation has required the plist in
@@ -261,7 +277,7 @@ REPO=/absolute/path/to/repo
 git -C "$REPO" rev-parse --show-toplevel
 git -C "$REPO" worktree list --porcelain
 launchctl print "gui/$(id -u)/org.muninn.index"
-tail -n 30 /tmp/muninn-index.log
+tail -n 30 "$HOME/.local/state/muninn/muninn-index.log"
 /usr/bin/log show --last 5m --style compact \
   --predicate 'process == "tccd" AND eventMessage CONTAINS "muninn-index"'
 ```
@@ -282,7 +298,7 @@ or increasing timeouts:
    ```sh
    launchctl kickstart -k "gui/$(id -u)/org.muninn.index"
    launchctl print "gui/$(id -u)/org.muninn.index"
-   tail -n 30 /tmp/muninn-index.log
+   tail -n 30 "$HOME/.local/state/muninn/muninn-index.log"
    ```
 
 Do not edit the TCC privacy database, disable system protection, move the user's
@@ -291,6 +307,20 @@ If privacy access is not the cause, retain the actual error and report the
 unresolved problem; do not declare the watcher healthy merely because it has a PID.
 
 ### Verify automatic updates
+
+On macOS, check the actual log paths in `launchctl print`. If edits appear
+only after a restart or periodic audit, inspect the system log too.
+
+```sh
+/usr/bin/log show --last 10m --style compact --predicate \
+  '(process == "muninn-index" AND eventMessage CONTAINS "FSEventStreamStart") OR (process == "fseventsd" AND eventMessage CONTAINS "MAX_NUM_PATHS")'
+```
+
+An error such as `num_paths(4097) > MAX_NUM_PATHS` means macOS rejected
+the list of paths in a single FSEvents subscription. Older builds shared
+one list of individual directories across repositories. Use a build with
+recursive worktree watches and repeat the edit check. A full audit can
+pick up a change even when live events are broken.
 
 A successful search can read an older completed index. Verify the watcher
 separately: make an authorized small edit in an already indexed file, observe a

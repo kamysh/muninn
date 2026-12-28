@@ -16,8 +16,24 @@ struct Sink {
     tx: mpsc::Sender<PathBuf>,
     root: PathBuf,
     lost: Arc<AtomicBool>,
+    prune_build_dirs: bool,
 }
+pub fn pruned_directory(name: &std::ffi::OsStr) -> bool {
+    matches!(name.to_str(), Some(".direnv" | "target" | "node_modules"))
+}
+
 impl Sink {
+    // Match the non-recursive directory walk, relative to this registration.
+    // Keep events for the directory entry itself, skipping only descendants.
+    fn accepts(&self, key: &Path, path: &Path) -> bool {
+        !self.prune_build_dirs
+            || !path
+                .strip_prefix(key)
+                .ok()
+                .and_then(Path::parent)
+                .is_some_and(|parent| parent.iter().any(pruned_directory))
+    }
+
     fn send(&self, path: &Path) {
         if self.tx.try_send(path.to_owned()).is_err() {
             self.lost.store(true, Ordering::Release);
@@ -44,7 +60,9 @@ fn route(routes: &Routes, event: notify::Result<Event>, recursive: bool) {
                 {
                     if let Some(sinks) = routes.get(key) {
                         for sink in sinks {
-                            sink.send(&path);
+                            if sink.accepts(key, &path) {
+                                sink.send(&path);
+                            }
                         }
                     }
                 }
@@ -80,6 +98,16 @@ impl Subscription {
         tx: mpsc::Sender<PathBuf>,
         lost: Arc<AtomicBool>,
     ) -> Self {
+        Self::with_pruning(root, mode, tx, lost, false)
+    }
+
+    pub fn with_pruning(
+        root: &Path,
+        mode: RecursiveMode,
+        tx: mpsc::Sender<PathBuf>,
+        lost: Arc<AtomicBool>,
+        prune_build_dirs: bool,
+    ) -> Self {
         static DIRECT: OnceLock<Hub> = OnceLock::new();
         static TREE: OnceLock<Hub> = OnceLock::new();
         let slot = match mode {
@@ -97,6 +125,7 @@ impl Subscription {
                 tx,
                 root: root.to_owned(),
                 lost,
+                prune_build_dirs,
             }),
             paths: HashSet::new(),
         }
@@ -168,20 +197,56 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn recursive_family_receives_nested_edits_and_filters_build_trees() -> anyhow::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let nested = root.join("src/nested");
+        std::fs::create_dir_all(&nested)?;
+        let path = nested.join("edit");
+        std::fs::write(&path, "before")?;
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut sub = Subscription::with_pruning(
+            &root,
+            RecursiveMode::Recursive,
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            true,
+        );
+        sub.watch(&root)?;
+        assert!(sub.sink.accepts(&root, &root.join("target")));
+        for dir in [".direnv", "node_modules", "target"] {
+            assert!(!sub.sink.accepts(&root, &nested.join(dir).join("build")));
+        }
+        std::fs::write(&path, "after")?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = rx.recv().await {
+                if event == path {
+                    return;
+                }
+            }
+            panic!("watch channel closed");
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn shared_directories_survive_unsubscribe_and_signal_overflow() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        // FSEvents delivers canonical paths even when TMPDIR uses /var.
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
         let subscribe = || {
             let (tx, rx) = mpsc::channel(1);
             let lost = Arc::new(AtomicBool::new(false));
-            let mut sub =
-                Subscription::new(root.path(), RecursiveMode::NonRecursive, tx, lost.clone());
-            sub.watch(root.path()).unwrap();
+            let mut sub = Subscription::new(&root, RecursiveMode::NonRecursive, tx, lost.clone());
+            sub.watch(&root).unwrap();
             (sub, rx, lost)
         };
         let (first, _, _) = subscribe();
         let (second, mut rx, lost) = subscribe();
         drop(first);
-        let path = root.path().join("edit");
+        let path = root.join("edit");
         std::fs::write(&path, "hello")?;
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), rx.recv()).await?,

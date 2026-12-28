@@ -9,14 +9,14 @@ Codex and [settings.json](settings.json) for Claude Code.
 ## Obtain the installation files
 
 For a local build, use the checkout that produced the installed binaries.
-Once v2.3.0 is published, use the following commands to obtain the matching
+Once v2.3.1 is published, use the following commands to obtain the matching
 files for release binaries.
 
 ```sh
 mkdir -p "$HOME/.local/share/muninn"
-curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.0.tar.gz \
+curl -fL https://github.com/kamysh/muninn/archive/refs/tags/v2.3.1.tar.gz \
   | tar -xz -C "$HOME/.local/share/muninn"
-cd "$HOME/.local/share/muninn/muninn-2.3.0"
+cd "$HOME/.local/share/muninn/muninn-2.3.1"
 ```
 
 If you already have that checkout, change to its root instead. This downloads
